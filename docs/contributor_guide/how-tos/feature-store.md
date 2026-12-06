@@ -56,3 +56,5 @@ Fold creates one table per store in the `public` schema:
 A UUID store id becomes 32 hex characters with the dashes removed. The table has `id`, `geom` (geometry, SRID 4326), `props`, `updated_at`, and `updated_by`. tipg serves it as the collection `public.jgis_store_<slug>`.
 
 Until the first fold, that table does not exist, so baseline tiles are empty. Overlay edits stay in the document either way.
+
+The shared overlay remains visible while a fold runs. When the write succeeds, JupyterGIS refreshes the baseline tiles and removes only the versions that were folded. If the write fails, pending edits stay available for retry.

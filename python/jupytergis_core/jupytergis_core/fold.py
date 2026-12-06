@@ -54,42 +54,29 @@ def _write_meta(store: Map, **updates: Any) -> None:
     store["meta"] = meta
 
 
-def _features_as_list(store: Map) -> list[dict[str, Any]]:
+def _snapshot_overlay(store: Map) -> dict[str, dict[str, Any]]:
     features = store.get("features")
     if isinstance(features, Map):
         plain = features.to_py() or {}
     elif isinstance(features, dict):
         plain = features
     else:
-        return []
+        return {}
 
-    result: list[dict[str, Any]] = []
-    for feature_id, feature in plain.items():
-        if not isinstance(feature, dict):
-            continue
-        row = dict(feature)
-        row.setdefault("id", feature_id)
-        result.append(row)
-
-    return result
+    return {
+        feature_id: dict(feature)
+        for feature_id, feature in plain.items()
+        if isinstance(feature, dict)
+    }
 
 
-def _copy_and_release_overlay(ydoc: Doc, store: Map) -> list[dict[str, Any]]:
-    """Short lock: compacting → snapshot → clear overlay and flags."""
-    with ydoc.transaction():
-        _write_meta(store, compacting=True)
-
-    snapshot = _features_as_list(store)
-
-    with ydoc.transaction():
-        features = store.get("features")
-        if isinstance(features, Map):
-            features.clear()
-        else:
-            store["features"] = Map()
-        _write_meta(store, compacting=False, foldRequested=False)
-
-    return snapshot
+def _remove_folded_features(store: Map, snapshot: dict[str, dict[str, Any]]) -> None:
+    """Remove only the versions that were written to the baseline."""
+    features = store.get("features")
+    if isinstance(features, Map):
+        for feature_id, feature in snapshot.items():
+            if features.get(feature_id) == feature:
+                del features[feature_id]
 
 
 def bump_feature_store_sources(ysources: Map, store_id: str) -> None:
@@ -148,15 +135,17 @@ class FeatureStoreFold:
     def _on_change(self, _events: list[Any]) -> None:
         self._schedule(self._scan)
 
-    def _schedule(self, callback: Callable[..., Any], *args: Any) -> None:
+    def _schedule(self, callback: Callable[..., Any], *args: Any) -> bool:
         try:
             from tornado.ioloop import IOLoop
 
             IOLoop.current().add_callback(callback, *args)
+            return True
         except Exception:
             logger.exception(
                 "Could not schedule collaborative fold callback",
             )
+            return False
 
     def _scan(self) -> None:
         current = {
@@ -188,7 +177,8 @@ class FeatureStoreFold:
             return
 
         self._in_flight.add(store_id)
-        self._schedule(self._run_drop, store_id, postgis_url)
+        if not self._schedule(self._run_drop, store_id, postgis_url):
+            self._in_flight.discard(store_id)
 
     async def _run_drop(self, store_id: str, postgis_url: str) -> None:
         from tornado.ioloop import IOLoop
@@ -216,16 +206,13 @@ class FeatureStoreFold:
 
     def _maybe_begin_fold(self, store_id: str) -> None:
         if store_id in self._in_flight:
-            print(f"[fold] {store_id}: in flight, skipping")
             return
 
         store = self._yfeature_stores.get(store_id)
         if not isinstance(store, Map):
-            print(f"[fold] {store_id}: store is {type(store)}, not a Map")
             return
 
         meta = _plain_meta(store)
-        print(f"[fold] {store_id}: meta={meta}")
         if not meta.get("foldRequested"):
             return
 
@@ -242,27 +229,33 @@ class FeatureStoreFold:
         self._in_flight.add(store_id)
 
         try:
-            snapshot = _copy_and_release_overlay(self._ydoc, store)
+            with self._ydoc.transaction():
+                snapshot = _snapshot_overlay(store)
+                _write_meta(store, compacting=True, foldRequested=False)
         except Exception:
             self._in_flight.discard(store_id)
             logger.exception(
-                "Failed to snapshot/clear overlay for store %s",
+                "Failed to snapshot overlay for store %s",
                 store_id,
             )
             return
 
-        self._schedule(self._run_fold, store_id, snapshot, postgis_url)
+        if not self._schedule(self._run_fold, store_id, snapshot, postgis_url):
+            self._in_flight.discard(store_id)
+            with self._ydoc.transaction():
+                _write_meta(store, compacting=False)
 
     async def _run_fold(
         self,
         store_id: str,
-        snapshot: list[dict[str, Any]],
+        snapshot: dict[str, dict[str, Any]],
         postgis_url: str,
     ) -> None:
         from tornado.ioloop import IOLoop
 
         from .handler import refresh_tipg_catalog
 
+        wrote_baseline = False
         try:
             table_name = store_id_to_table_name(store_id)
             await IOLoop.current().run_in_executor(
@@ -273,31 +266,42 @@ class FeatureStoreFold:
             )
 
             if snapshot:
+                rows = [
+                    {"id": feature_id, **feature}
+                    for feature_id, feature in snapshot.items()
+                ]
                 await IOLoop.current().run_in_executor(
                     None,
                     merge_overlay_features_via_psql,
                     postgis_url,
                     store_id,
-                    snapshot,
+                    rows,
                 )
 
             # Refresh before bump so clients hit a catalog that knows the table.
             await refresh_tipg_catalog()
-            if snapshot:
-                with self._ydoc.transaction():
-                    bump_feature_store_sources(
-                        self._ysources,
-                        store_id,
-                    )
+            wrote_baseline = bool(snapshot)
         except Exception:
             logger.exception(
                 "Collaborative overlay fold failed for store %s",
                 store_id,
             )
         finally:
+            store = self._yfeature_stores.get(store_id)
+            if (
+                isinstance(store, Map)
+                and store_id not in self._pending_drop
+                and _plain_meta(store).get("compacting")
+            ):
+                with self._ydoc.transaction():
+                    if wrote_baseline:
+                        bump_feature_store_sources(self._ysources, store_id)
+                        _remove_folded_features(store, snapshot)
+                    _write_meta(store, compacting=False)
             self._in_flight.discard(store_id)
             if store_id in self._pending_drop:
                 self._pending_drop.discard(store_id)
-                self._queue_drop(store_id)
+                if store_id not in self._yfeature_stores:
+                    self._queue_drop(store_id)
             else:
                 self._scan()

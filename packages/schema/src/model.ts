@@ -499,7 +499,7 @@ export class JupyterGISModel implements IJupyterGISModel {
     }
 
     this.sharedModel.transact(() => {
-      this.sharedModel.featureStores = {};
+      // Pending overlays belong to the shared session and are excluded from .jGIS files.
       this.sharedModel.sources = jsonData.sources ?? {};
       this.sharedModel.layers = jsonData.layers ?? {};
       this.sharedModel.layerTree = jsonData.layerTree ?? [];
