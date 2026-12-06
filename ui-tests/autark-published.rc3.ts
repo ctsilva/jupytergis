@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+
 import { expect, galata, test } from '@jupyterlab/galata';
+
 import { mapKeyForFile, waitForMapReady } from './tests/utils/map';
 
 test.use({
@@ -15,7 +17,12 @@ test('@published-autark rc.3 renders XYZ and excludes unavailable vector tile ca
   request,
   tmpPath,
 }) => {
-  const doc = JSON.parse(readFileSync(path.resolve(__dirname, '../examples/pmtiles-raster.jGIS'), 'utf8'));
+  const doc = JSON.parse(
+    readFileSync(
+      path.resolve(__dirname, '../examples/pmtiles-raster.jGIS'),
+      'utf8',
+    ),
+  );
   const [basemap, archive] = doc.layerTree;
   delete doc.sources[doc.layers[archive].parameters.source];
   delete doc.layers[archive];
@@ -30,12 +37,20 @@ test('@published-autark rc.3 renders XYZ and excludes unavailable vector tile ca
   doc.sources.vector = {
     name: 'Pinned MVT test source',
     type: 'VectorTileSource',
-    parameters: { url: '/autark-rc3-vector/{z}/{x}/{y}.pbf', minZoom: 0, maxZoom: 18 },
+    parameters: {
+      url: '/autark-rc3-vector/{z}/{x}/{y}.pbf',
+      minZoom: 0,
+      maxZoom: 18,
+    },
   };
-  doc.sources[doc.layers[basemap].parameters.source].parameters.url = '/autark-rc3-xyz/{z}/{x}/{y}.png';
+  doc.sources[doc.layers[basemap].parameters.source].parameters.url =
+    '/autark-rc3-xyz/{z}/{x}/{y}.png';
   await page.route('**/autark-rc3-xyz/**', (route) =>
     route.fulfill({
-      path: path.resolve(__dirname, '../packages/base/layer_gallery_thumbnails/OpenStreetMap-Mapnik.png'),
+      path: path.resolve(
+        __dirname,
+        '../packages/base/layer_gallery_thumbnails/OpenStreetMap-Mapnik.png',
+      ),
       contentType: 'image/png',
     }),
   );
@@ -46,9 +61,13 @@ test('@published-autark rc.3 renders XYZ and excludes unavailable vector tile ca
   });
   const name = 'autark-pinned-rc3.jGIS';
   const file = `${tmpPath}/${name}`;
-  await galata.newContentsHelper(request).uploadContent(JSON.stringify(doc), 'text', file);
+  await galata
+    .newContentsHelper(request)
+    .uploadContent(JSON.stringify(doc), 'text', file);
   await page.filebrowser.open(file);
-  await expect(page.getByRole('button', { name: /^Map renderer:/ })).toContainText('Autark');
+  await expect(
+    page.getByRole('button', { name: /^Map renderer:/ }),
+  ).toContainText('Autark');
   const key = await mapKeyForFile(page, name);
   await waitForMapReady(page, key);
   const map = await page.evaluate(
@@ -72,11 +91,39 @@ test('@published-autark rc.3 renders XYZ and excludes unavailable vector tile ca
       .getByTitle('This layer cannot be shown on this map'),
   ).toBeDisabled();
   expect(vectorRequests).toBe(0);
+  await page
+    .getByRole('dialog', { name: /^Failed to load layer/ })
+    .getByRole('button', { name: 'Close' })
+    .click();
+  await page.getByRole('button', { name: /^Map renderer:/ }).click();
+  const dialog = page.getByRole('dialog');
+  for (const label of [
+    /^Feature store/,
+    /^GeoJSON \(Deck\.gl\)/,
+    /^Heatmap/,
+    /^Point Clustering/,
+    /^OpenEO/,
+    /^GeoPackage \(raster\)/,
+  ]) {
+    await expect(
+      dialog
+        .getByRole('row', { name: label })
+        .getByRole('cell')
+        .last()
+        .locator('[aria-label="Not supported"]'),
+    ).toBeVisible();
+  }
 });
 
-test('@published-autark rc.3 draws the constant France GeoJSON style', async ({ page, request, tmpPath }) => {
+test('@published-autark rc.3 draws the constant France GeoJSON style', async ({
+  page,
+  request,
+  tmpPath,
+}) => {
   const examples = path.resolve(__dirname, '../examples');
-  const doc = JSON.parse(readFileSync(path.join(examples, 'maplibre/geojson.jGIS'), 'utf8'));
+  const doc = JSON.parse(
+    readFileSync(path.join(examples, 'maplibre/geojson.jGIS'), 'utf8'),
+  );
   const [basemap, regions] = doc.layerTree;
   const fill = [220, 30, 70, 1];
   doc.layers[regions].parameters.symbologyState = {
@@ -97,11 +144,20 @@ test('@published-autark rc.3 draws the constant France GeoJSON style', async ({ 
       },
     ],
   };
-  Object.assign(doc.options, { mapAdapter: 'autark', longitude: 2.35, latitude: 48.86, zoom: 6 });
-  doc.sources[doc.layers[basemap].parameters.source].parameters.url = '/autark-rc3-xyz/{z}/{x}/{y}.png';
+  Object.assign(doc.options, {
+    mapAdapter: 'autark',
+    longitude: 2.35,
+    latitude: 48.86,
+    zoom: 6,
+  });
+  doc.sources[doc.layers[basemap].parameters.source].parameters.url =
+    '/autark-rc3-xyz/{z}/{x}/{y}.png';
   await page.route('**/autark-rc3-xyz/**', (route) =>
     route.fulfill({
-      path: path.resolve(__dirname, '../packages/base/layer_gallery_thumbnails/OpenStreetMap-Mapnik.png'),
+      path: path.resolve(
+        __dirname,
+        '../packages/base/layer_gallery_thumbnails/OpenStreetMap-Mapnik.png',
+      ),
       contentType: 'image/png',
     }),
   );
@@ -117,17 +173,27 @@ test('@published-autark rc.3 draws the constant France GeoJSON style', async ({ 
   const key = await mapKeyForFile(page, filename);
   await waitForMapReady(page, key);
 
-  const point = await page.evaluate((id) => (window as any).jupytergisMaps[id].lonLatToScreen(2.35, 48.86), key);
+  const point = await page.evaluate(
+    (id) => (window as any).jupytergisMaps[id].lonLatToScreen(2.35, 48.86),
+    key,
+  );
   expect(point).not.toBeNull();
   const canvas = page.locator('[data-jgis-map] canvas');
   const box = (await canvas.boundingBox())!;
   await expect
     .poll(async () => {
       const screenshot = await page.screenshot({
-        clip: { x: Math.floor(box.x + point[0]), y: Math.floor(box.y + point[1]), width: 1, height: 1 },
+        clip: {
+          x: Math.floor(box.x + point[0]),
+          y: Math.floor(box.y + point[1]),
+          width: 1,
+          height: 1,
+        },
       });
       return page.evaluate(async (png) => {
-        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+        const image = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${png}`)).blob(),
+        );
         const context = new OffscreenCanvas(1, 1).getContext('2d')!;
         context.drawImage(image, 0, 0);
         image.close();

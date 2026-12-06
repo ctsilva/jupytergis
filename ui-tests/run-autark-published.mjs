@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import {
   copyFileSync,
   cpSync,
@@ -10,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,15 +34,21 @@ for (const required of [
   resolve(core, 'lib/index.js'),
   resolve(lab, 'package.json'),
 ]) {
-  if (!existsSync(required)) throw new Error(`Build JupyterGIS before running this test. Missing ${required}.`);
+  if (!existsSync(required))
+    throw new Error(
+      `Build JupyterGIS before running this test. Missing ${required}.`,
+    );
 }
 
 mkdirSync(resolve(root, '.cache'), { recursive: true });
 const workspace = mkdtempSync(resolve(root, '.cache/autark-published-'));
-console.log(`Isolated Autark browser test files are under ${workspace}`);
+console.warn(`Isolated Autark browser test files are under ${workspace}`);
 cpSync(core, workspace, {
   recursive: true,
-  filter: (path) => !['node_modules', 'labextension', 'tsconfig.tsbuildinfo'].includes(basename(path)),
+  filter: (path) =>
+    !['node_modules', 'labextension', 'tsconfig.tsbuildinfo'].includes(
+      basename(path),
+    ),
 });
 const packageModules = resolve(core, 'node_modules');
 symlinkSync(
@@ -70,7 +76,11 @@ const archive = provided
             registry,
             '--json',
           ],
-          { cwd: registry, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' },
+          {
+            cwd: registry,
+            stdio: ['ignore', 'pipe', 'inherit'],
+            encoding: 'utf8',
+          },
         ),
       )[0].filename,
     );
@@ -82,13 +92,22 @@ if (`${sdk.name}@${sdk.version}` !== expected) {
 
 const webpack = resolve(workspace, 'webpack.config.js');
 const config = readFileSync(webpack, 'utf8');
-if (!config.includes('    alias: {')) throw new Error('The core Rspack config no longer has its expected alias block.');
+if (!config.includes('    alias: {'))
+  throw new Error(
+    'The core Rspack config no longer has its expected alias block.',
+  );
 const entry = resolve(registry, 'dist/autk-map.js');
 writeFileSync(
   webpack,
-  config.replace('    alias: {', () => `    alias: {\n      '@urban-toolkit/autk-map$': ${JSON.stringify(entry)},`),
+  config.replace(
+    '    alias: {',
+    () =>
+      `    alias: {\n      '@urban-toolkit/autk-map$': ${JSON.stringify(entry)},`,
+  ),
 );
-run('jupyter-builder', ['build', '--development', 'True', '.'], { cwd: workspace });
+run('jupyter-builder', ['build', '--development', 'True', '.'], {
+  cwd: workspace,
+});
 
 const coreOutput = resolve(workspace, 'jupytergis_core/labextension');
 for (const file of [
@@ -96,7 +115,10 @@ for (const file of [
   'maplibre-gl/dist/maplibre-gl-worker.mjs',
   'maplibre-gl/dist/maplibre-gl-shared.mjs',
 ]) {
-  copyFileSync(resolve(root, 'node_modules', file), resolve(coreOutput, 'static', basename(file)));
+  copyFileSync(
+    resolve(root, 'node_modules', file),
+    resolve(coreOutput, 'static', basename(file)),
+  );
 }
 
 const runDir = resolve(workspace, 'smoke');
@@ -104,7 +126,13 @@ const extensions = resolve(runDir, 'labextensions/@jupytergis');
 mkdirSync(extensions, { recursive: true });
 symlinkSync(coreOutput, resolve(extensions, 'jupytergis-core'), 'junction');
 symlinkSync(lab, resolve(extensions, 'jupytergis-lab'), 'junction');
-for (const directory of ['config', 'data', 'documents', 'runtime', 'workspaces']) {
+for (const directory of [
+  'config',
+  'data',
+  'documents',
+  'runtime',
+  'workspaces',
+]) {
   mkdirSync(resolve(runDir, directory), { recursive: true });
 }
 

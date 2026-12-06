@@ -51,7 +51,9 @@ test('Autark renders and identifies a documented MVT layer with a string categor
                         scale: {
                           scheme: 'categorical',
                           params: {
-                            colorStops: [{ stop: 'Forest', color: [22, 166, 75, 1] }],
+                            colorStops: [
+                              { stop: 'Forest', color: [22, 166, 75, 1] },
+                            ],
                             fallback: [0, 0, 0, 0],
                           },
                         },
@@ -94,8 +96,12 @@ test('Autark renders and identifies a documented MVT layer with a string categor
       contentType: 'application/vnd.mapbox-vector-tile',
     }),
   );
-  await galata.newContentsHelper(request).uploadContent(JSON.stringify(doc), 'text', path);
-  const vectorRequest = page.waitForResponse('**/autark-host-vector-tiles/0/0/0.pbf');
+  await galata
+    .newContentsHelper(request)
+    .uploadContent(JSON.stringify(doc), 'text', path);
+  const vectorRequest = page.waitForResponse(
+    '**/autark-host-vector-tiles/0/0/0.pbf',
+  );
   await page.filebrowser.open(path);
   const response = await vectorRequest;
   expect(response.ok()).toBe(true);
@@ -114,7 +120,9 @@ test('Autark renders and identifies a documented MVT layer with a string categor
         },
       });
       return page.evaluate(async (data) => {
-        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+        const bitmap = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${data}`)).blob(),
+        );
         const context = new OffscreenCanvas(1, 1).getContext('2d')!;
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
@@ -123,14 +131,22 @@ test('Autark renders and identifies a documented MVT layer with a string categor
     })
     .toEqual([22, 166, 75]);
 
-  await page.locator('.jp-gis-layer').filter({ hasText: 'Streamed regions' }).click();
-  await page.evaluate(() => (window as any).jupyterapp.commands.execute('jupytergis:identify'));
+  await page
+    .locator('.jp-gis-layer')
+    .filter({ hasText: 'Streamed regions' })
+    .click();
+  await page.evaluate(() =>
+    (window as any).jupyterapp.commands.execute('jupytergis:identify'),
+  );
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect
     .poll(() =>
       page.evaluate(() =>
-        JSON.stringify((window as any).jupyterapp.shell.currentWidget.model.localState.identifiedFeatures?.value),
+        JSON.stringify(
+          (window as any).jupyterapp.shell.currentWidget.model.localState
+            .identifiedFeatures?.value,
+        ),
       ),
     )
     .toContain('Crossing Reserve');
@@ -141,7 +157,9 @@ test('Autark identifies a Tippecanoe PMTiles feature within the layer zoom guard
   request,
   tmpPath,
 }) => {
-  const archive = readFileSync(path.resolve(__dirname, '../fixtures/autark-tippecanoe-landmarks.pmtiles'));
+  const archive = readFileSync(
+    path.resolve(__dirname, '../fixtures/autark-tippecanoe-landmarks.pmtiles'),
+  );
   const ranges: string[] = [];
   await page.route('**/autark-host-fixture.pmtiles', (route) => {
     const range = route.request().headers().range;
@@ -184,7 +202,10 @@ test('Autark identifies a Tippecanoe PMTiles feature within the layer zoom guard
                     mappings: [
                       {
                         encodings: ['fill-color'],
-                        scale: { scheme: 'constant_rgba', params: { value: [37, 104, 234, 1] } },
+                        scale: {
+                          scheme: 'constant_rgba',
+                          params: { value: [37, 104, 234, 1] },
+                        },
                       },
                     ],
                   },
@@ -208,20 +229,35 @@ test('Autark identifies a Tippecanoe PMTiles feature within the layer zoom guard
         },
       },
     },
-    options: { mapAdapter: 'autark', projection: 'EPSG:3857', longitude: 17.5, latitude: 29, zoom: 6 },
+    options: {
+      mapAdapter: 'autark',
+      projection: 'EPSG:3857',
+      longitude: 17.5,
+      latitude: 29,
+      zoom: 6,
+    },
     metadata: {},
     stories: {},
   };
   const filename = 'autark-vector-archive.jGIS';
   const documentPath = `${tmpPath}/${filename}`;
-  await galata.newContentsHelper(request).uploadContent(JSON.stringify(doc), 'text', documentPath);
+  await galata
+    .newContentsHelper(request)
+    .uploadContent(JSON.stringify(doc), 'text', documentPath);
   await page.filebrowser.open(documentPath);
   const key = await mapKeyForFile(page, filename);
   await waitForMapReady(page, key);
-  await expect.poll(() => ranges.some((range) => !range.startsWith('bytes=0-'))).toBe(true);
+  await expect
+    .poll(() => ranges.some((range) => !range.startsWith('bytes=0-')))
+    .toBe(true);
 
-  await page.locator('.jp-gis-layer').filter({ hasText: 'Archive regions' }).click();
-  await page.evaluate(() => (window as any).jupyterapp.commands.execute('jupytergis:identify'));
+  await page
+    .locator('.jp-gis-layer')
+    .filter({ hasText: 'Archive regions' })
+    .click();
+  await page.evaluate(() =>
+    (window as any).jupyterapp.commands.execute('jupytergis:identify'),
+  );
   const canvas = page.locator('[data-jgis-map] canvas');
   const click = async () => {
     const box = (await canvas.boundingBox())!;
@@ -229,9 +265,10 @@ test('Autark identifies a Tippecanoe PMTiles feature within the layer zoom guard
   };
   const names = () =>
     page.evaluate(() =>
-      ((window as any).jupyterapp.shell.currentWidget.model.localState.identifiedFeatures?.value ?? []).map(
-        (entry: { feature: { name?: string } }) => entry.feature.name,
-      ),
+      (
+        (window as any).jupyterapp.shell.currentWidget.model.localState
+          .identifiedFeatures?.value ?? []
+      ).map((entry: { feature: { name?: string } }) => entry.feature.name),
     );
   await expect
     .poll(async () => {
@@ -241,7 +278,10 @@ test('Autark identifies a Tippecanoe PMTiles feature within the layer zoom guard
     .toContain('Crossing Reserve');
 
   await page.evaluate((id) => {
-    (window as any).jupytergisMaps[id].setView({ center: { longitude: 17.5, latitude: 29 }, zoom: 3 });
+    (window as any).jupytergisMaps[id].setView({
+      center: { longitude: 17.5, latitude: 29 },
+      zoom: 3,
+    });
   }, key);
   await expect
     .poll(async () => {

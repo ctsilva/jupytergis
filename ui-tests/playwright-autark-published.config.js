@@ -2,7 +2,10 @@ const path = require('node:path');
 const base = require('./playwright.config.js');
 
 const run = process.env.JGIS_AUTARK_PUBLISHED_RUN;
-if (!run) throw new Error('Run node run-autark-published.mjs to prepare the isolated SDK.');
+if (!run)
+  throw new Error(
+    'Run node run-autark-published.mjs to prepare the isolated SDK.',
+  );
 
 const port = Number(process.env.JGIS_AUTARK_PUBLISHED_PORT ?? 8890);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -14,7 +17,10 @@ const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 module.exports = {
   ...base,
   testDir: __dirname,
-  testMatch: [/tests[\\/]autark-renderer\.spec\.ts$/, /autark-published\.rc3\.ts$/],
+  testMatch: [
+    /tests[\\/]autark-renderer\.spec\.ts$/,
+    /autark-published\.rc3\.ts$/,
+  ],
   grep: /switches a document from OpenLayers to Autark and back|a viewer without WebGPU|@published-autark/,
   outputDir: path.join(run, 'results'),
   reporter: 'list',

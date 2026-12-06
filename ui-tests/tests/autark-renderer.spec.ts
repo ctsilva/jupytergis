@@ -58,6 +58,555 @@ async function readMapPixel(page: Page, key: string, lon: number, lat: number) {
   }, screenshot.toString('base64'));
 }
 
+test('Autark renders and identifies styled OpenEO raster tiles', async ({
+  page,
+  request,
+  tmpPath,
+}) => {
+  const filename = 'autark-openeo.jGIS';
+  await page.route('**/autark-openeo/**', (route) =>
+    route.fulfill({
+      path: path.resolve(__dirname, 'gis-files/autark-formats/openeo.tiff'),
+      contentType: 'image/tiff',
+    }),
+  );
+  const color = [20, 170, 240];
+  const document = {
+    layerTree: ['raster'],
+    layers: {
+      raster: {
+        name: 'OpenEO signal',
+        type: 'OpenEOTileLayer',
+        visible: true,
+        parameters: {
+          source: 'service',
+          symbologyState: {
+            layers: [
+              {
+                id: 'band-style',
+                rules: [
+                  {
+                    id: 'ramp',
+                    fields: ['band_1'],
+                    mappings: [
+                      {
+                        encodings: ['pixel-color'],
+                        scale: {
+                          scheme: 'colorMap',
+                          params: {
+                            colorStops: [
+                              { stop: 0, color: [0, 0, 0, 1] },
+                              { stop: 42.5, color: [...color, 1] },
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+    sources: {
+      service: {
+        name: 'OpenEO fixture service',
+        type: 'OpenEOTileSource',
+        parameters: {
+          tileServiceURL: '/autark-openeo/%7bz%7d/{x}/{y}.tiff',
+        },
+      },
+    },
+    options: {
+      mapAdapter: 'autark',
+      projection: 'EPSG:3857',
+      longitude: 12,
+      latitude: 12,
+      zoom: 3,
+    },
+  };
+  const contents = galata.newContentsHelper(request);
+  const documentPath = `${tmpPath}/${filename}`;
+  await contents.uploadContent(JSON.stringify(document), 'text', documentPath);
+  await page.filebrowser.open(documentPath);
+  const key = await mapKeyForFile(page, filename);
+  await waitForMapReady(page, key);
+  await expect.poll(() => readMapPixel(page, key, 12, 12)).toEqual(color);
+  await page
+    .locator('.jp-gis-layer')
+    .filter({ hasText: 'OpenEO signal' })
+    .click();
+  await page.evaluate(() =>
+    (window as any).jupyterapp.commands.execute('jupytergis:identify'),
+  );
+  const box = (await page.locator('[data-jgis-map] canvas').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).jupyterapp.shell.currentWidget.model.localState
+            .identifiedFeatures?.value,
+      ),
+    )
+    .toMatchObject([{ feature: { 'Band 1': 42.5 } }]);
+
+  const layer = document.layers.raster;
+  const stops =
+    layer.parameters.symbologyState.layers[0].rules[0].mappings[0].scale.params
+      .colorStops;
+  stops[1].color = [220, 80, 40, 1];
+  await page.evaluate((updated) => {
+    const model = (window as any).jupyterapp.shell.currentWidget.model;
+    model.sharedModel.updateLayer('raster', updated);
+  }, layer);
+  await expect
+    .poll(() => readMapPixel(page, key, 12, 12))
+    .toEqual([220, 80, 40]);
+});
+
+test('Autark renders the selected raster GeoPackage table and shows both raster capabilities', async ({
+  page,
+  request,
+  tmpPath,
+}) => {
+  const filename = 'autark-raster-geopackage.jGIS';
+  const document = {
+    layerTree: ['land'],
+    layers: {
+      land: {
+        name: 'Land cover tiles',
+        type: 'RasterLayer',
+        visible: true,
+        parameters: { source: 'archive' },
+      },
+    },
+    sources: {
+      archive: {
+        name: 'Local GeoPackage',
+        type: 'GeoPackageRasterSource',
+        parameters: {
+          path: '../data/tiles.gpkg',
+          tables: 'land_cover',
+          interpolate: false,
+          attribution: 'GeoPackage fixture',
+        },
+      },
+    },
+    options: {
+      mapAdapter: 'openlayers',
+      projection: 'EPSG:3857',
+      longitude: 12,
+      latitude: 12,
+      zoom: 3,
+    },
+  };
+  const contents = galata.newContentsHelper(request);
+  await contents.uploadFile(
+    path.resolve(__dirname, 'gis-files/autark-formats/tiles.gpkg'),
+    `${tmpPath}/data/tiles.gpkg`,
+  );
+  const documentPath = `${tmpPath}/maps/${filename}`;
+  await contents.uploadContent(JSON.stringify(document), 'text', documentPath);
+  await page.filebrowser.open(documentPath);
+  const renderer = page.getByRole('button', { name: /^Map renderer:/ });
+  await expect(renderer).toContainText('OpenLayers');
+  await renderer.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: 'Autark', exact: true }).check();
+  for (const label of [/^OpenEO/, /^GeoPackage \(raster\)/]) {
+    await expect(
+      dialog
+        .getByRole('row', { name: label })
+        .getByRole('cell')
+        .last()
+        .locator('[aria-label="Supported"]'),
+    ).toBeVisible();
+  }
+  await expect(
+    dialog.locator('tr > td:last-child [aria-label="Not supported"]'),
+  ).toHaveCount(0);
+  await expect(dialog.getByText(/Switching to Autark will skip/)).toHaveCount(
+    0,
+  );
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(renderer).toContainText('Autark');
+  const key = await mapKeyForFile(page, filename);
+  await waitForMapReady(page, key);
+  await expect
+    .poll(() => readMapPixel(page, key, 12, 12))
+    .toEqual([36, 152, 72]);
+  await expect(page.getByTitle(/GeoPackage fixture/)).toBeVisible();
+
+  const source = document.sources.archive;
+  source.parameters.tables = 'overview';
+  await page.evaluate((updated) => {
+    const model = (window as any).jupyterapp.shell.currentWidget.model;
+    model.sharedModel.updateSource('archive', updated);
+  }, source);
+  await expect
+    .poll(() => readMapPixel(page, key, 12, 12))
+    .toEqual([22, 69, 229]);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('Autark renders Deck.gl GeoJSON with saved extrusion and flat styles', async ({
+  page,
+  request,
+  tmpPath,
+}) => {
+  const filename = 'autark-deck-geojson.jGIS';
+  const filePath = `${tmpPath}/${filename}`;
+  await galata.newContentsHelper(request).uploadContent(
+    JSON.stringify({
+      schemaVersion: '0.7.0',
+      layerTree: ['site'],
+      layers: {
+        site: {
+          name: 'Deck.gl site',
+          type: 'GeoJsonLayer',
+          visible: true,
+          parameters: {
+            source: 'survey',
+            filled: true,
+            stroked: true,
+            extruded: true,
+            wireframe: false,
+            symbologyState: {
+              layers: [
+                {
+                  id: 'style',
+                  rules: [
+                    {
+                      id: 'surface',
+                      mappings: [
+                        {
+                          encodings: ['fill-color'],
+                          scale: {
+                            scheme: 'constant_rgba',
+                            params: { value: [160, 56, 224, 1] },
+                          },
+                        },
+                        {
+                          encodings: ['stroke-color'],
+                          scale: {
+                            scheme: 'constant_rgba',
+                            params: { value: [234, 104, 20, 1] },
+                          },
+                        },
+                        {
+                          encodings: ['stroke-width'],
+                          scale: {
+                            scheme: 'constant_num',
+                            params: { value: 6 },
+                          },
+                        },
+                        {
+                          encodings: ['circle-radius'],
+                          scale: {
+                            scheme: 'constant_num',
+                            params: { value: 12 },
+                          },
+                        },
+                        {
+                          encodings: ['elevation'],
+                          scale: {
+                            scheme: 'expression',
+                            params: {
+                              expr: 'sqrt(datum.area) * 10',
+                              language: 'vega',
+                              fallback: 0,
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+      sources: {
+        survey: {
+          name: 'Site data',
+          type: 'GeoJSONSource',
+          parameters: {
+            data: {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { name: 'Site building', area: 400 },
+                  geometry: {
+                    type: 'Polygon',
+                    coordinates: [
+                      [
+                        [-0.004, -0.004],
+                        [0.004, -0.004],
+                        [0.004, 0.004],
+                        [-0.004, 0.004],
+                        [-0.004, -0.004],
+                      ],
+                    ],
+                  },
+                },
+                {
+                  type: 'Feature',
+                  properties: { name: 'Site point' },
+                  geometry: {
+                    type: 'Point',
+                    coordinates: [0.012, 0.004],
+                  },
+                },
+                {
+                  type: 'Feature',
+                  properties: { name: 'Site line' },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                      [-0.012, 0.008],
+                      [0.012, 0.008],
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+      options: {
+        mapAdapter: 'maplibre',
+        projection: 'EPSG:3857',
+        longitude: 0,
+        latitude: 0,
+        zoom: 13,
+      },
+      metadata: {},
+      stories: {},
+    }),
+    'text',
+    filePath,
+  );
+  await page.filebrowser.open(filePath);
+  const key = await mapKeyForFile(page, filename);
+  await waitForMapReady(page, key);
+  const renderer = page.getByRole('button', { name: /^Map renderer:/ });
+  await expect(renderer).toContainText('MapLibre');
+  await renderer.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: 'Autark', exact: true }).check();
+  const row = dialog.getByRole('row', { name: /^GeoJSON \(Deck\.gl\)/ });
+  await expect(
+    row.getByRole('cell').last().locator('[aria-label="Supported"]'),
+  ).toBeVisible();
+  await expect(dialog.getByText(/Switching to Autark will skip/)).toHaveCount(
+    0,
+  );
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(renderer).toContainText('Autark');
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const map = (window as any).jupytergisMaps[id];
+        const building = map?.layerManager?.layers.find(
+          (layer: any) => layer.layerInfo.typeLayer === 'buildings',
+        );
+        return building
+          ? Math.round(
+              Math.max(
+                ...building.position.filter(
+                  (_: number, index: number) => index % 3 === 2,
+                ),
+              ),
+            )
+          : undefined;
+      }, key),
+    )
+    .toBe(200);
+  await waitForMapReady(page, key);
+  await expect
+    .poll(async () => {
+      const [red, green, blue] = await readMapPixel(page, key, 0, 0);
+      return blue > red && red > green && blue > 120;
+    })
+    .toBe(true);
+  await expect
+    .poll(() => readMapPixel(page, key, 0.012, 0.004))
+    .toEqual([160, 56, 224]);
+  await expect
+    .poll(() => readMapPixel(page, key, 0, 0.008))
+    .toEqual([234, 104, 20]);
+
+  await page
+    .locator('.jp-gis-layer')
+    .filter({ hasText: 'Deck.gl site' })
+    .click();
+  await page.evaluate(() =>
+    (window as any).jupyterapp.commands.execute('jupytergis:identify'),
+  );
+  const box = (await page.locator('[data-jgis-map] canvas').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).jupyterapp.shell.currentWidget.model.localState
+            .identifiedFeatures?.value,
+      ),
+    )
+    .toMatchObject([{ feature: { name: 'Site building', area: 400 } }]);
+
+  const configure = (options: {
+    extruded: boolean;
+    filled: boolean;
+    wireframe: boolean;
+  }) =>
+    page.evaluate((options) => {
+      const model = (window as any).jupyterapp.shell.currentWidget.model;
+      const layer = model.getLayer('site');
+      Object.assign(layer.parameters, options);
+      model.sharedModel.updateLayer('site', layer);
+    }, options);
+
+  await configure({ extruded: true, filled: true, wireframe: true });
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const map = (window as any).jupytergisMaps[id];
+        return map.layerManager.layers
+          .filter((layer: any) => layer.layerInfo.typeLayer === 'buildings')
+          .map((layer: any) => Boolean(layer.layerRenderInfo.wireframe));
+      }, key),
+    )
+    .toEqual([false, true]);
+  await configure({ extruded: true, filled: false, wireframe: true });
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const map = (window as any).jupytergisMaps[id];
+        return map.layerManager.layers.find(
+          (layer: any) => layer.layerInfo.typeLayer === 'buildings',
+        )?.layerRenderInfo.wireframe;
+      }, key),
+    )
+    .toBe(true);
+  const background = await readMapPixel(page, key, 0.02, -0.008);
+  await expect.poll(() => readMapPixel(page, key, 0, 0)).toEqual(background);
+  await configure({ extruded: false, filled: true, wireframe: false });
+  await expect
+    .poll(() => readMapPixel(page, key, 0, 0))
+    .toEqual([160, 56, 224]);
+});
+
+test('Autark renders the earthquake heatmap after switching from OpenLayers', async ({
+  page,
+  request,
+  tmpPath,
+}) => {
+  const doc = JSON.parse(
+    readFileSync(
+      path.resolve(__dirname, '../../examples/earthquakes.jGIS'),
+      'utf8',
+    ),
+  );
+  const [basemap, earthquakes] = doc.layerTree;
+  delete doc.sources[doc.layers[basemap].parameters.source];
+  delete doc.layers[basemap];
+  doc.layerTree = [earthquakes];
+  const layer = doc.layers[earthquakes];
+  const heatmap = layer.parameters.symbologyState.layers[1];
+  heatmap.preprocess[0] = {
+    type: 'kde',
+    radius: 18,
+    blur: 8,
+    weightField: 'intensity',
+  };
+  heatmap.rules[0].mappings[0].scale.params.colorStops = [
+    { stop: 0, color: [0, 0, 255, 1] },
+    { stop: 1, color: [255, 0, 0, 1] },
+  ];
+  doc.sources[layer.parameters.source].parameters = {
+    data: {
+      type: 'FeatureCollection',
+      features: [
+        { longitude: -0.024, mag: 6, intensity: 1 },
+        { longitude: 0.024, mag: 6, intensity: 0 },
+        { longitude: 0, mag: 4, intensity: 1 },
+      ].map(({ longitude, mag, intensity }) => ({
+        type: 'Feature',
+        properties: { mag, intensity },
+        geometry: { type: 'Point', coordinates: [longitude, 0] },
+      })),
+    },
+  };
+  doc.options = {
+    mapAdapter: 'openlayers',
+    projection: 'EPSG:3857',
+    longitude: 0,
+    latitude: 0,
+    zoom: 12,
+  };
+  const filename = 'autark-heatmap.jGIS';
+  const filePath = `${tmpPath}/${filename}`;
+  await galata
+    .newContentsHelper(request)
+    .uploadContent(JSON.stringify(doc), 'text', filePath);
+  await page.filebrowser.open(filePath);
+  const renderer = page.getByRole('button', { name: /^Map renderer:/ });
+  await expect(renderer).toContainText('OpenLayers');
+  await waitForMapReady(page, await mapKeyForFile(page, filename));
+  await renderer.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: 'Autark', exact: true }).check();
+  const heatmapRow = dialog.getByRole('row', { name: /^Heatmap/ });
+  await expect(
+    heatmapRow.getByRole('cell').last().locator('[aria-label="Supported"]'),
+  ).toBeVisible();
+  await expect(dialog.getByText(/Switching to Autark will skip/)).toHaveCount(
+    0,
+  );
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(renderer).toContainText('Autark');
+  const key = await mapKeyForFile(page, filename);
+  await waitForMapReady(page, key);
+
+  const background = await readMapPixel(page, key, 0.045, 0);
+  expect(await readMapPixel(page, key, 0.028, 0)).toEqual(background);
+  expect(await readMapPixel(page, key, 0.004, 0)).toEqual(background);
+  await expect
+    .poll(async () => {
+      const [red, green, blue] = await readMapPixel(page, key, 0.024, 0);
+      return red > green + 40 && red > blue + 40;
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => {
+      const [red, green, blue] = await readMapPixel(page, key, -0.02, 0);
+      return red > 220 && green < 100 && blue < 100;
+    })
+    .toBe(true);
+
+  await page.evaluate((id) => {
+    const model = (window as any).jupyterapp.shell.currentWidget.model;
+    const layer = model.getLayer(id);
+    const heatmap = layer.parameters.symbologyState.layers[1];
+    heatmap.rules[0].mappings[0].scale.params.colorStops = [
+      { stop: 0, color: [0, 255, 0, 1] },
+    ];
+    model.sharedModel.updateLayer(id, layer);
+  }, earthquakes);
+  await expect
+    .poll(async () => {
+      const [red, green, blue] = await readMapPixel(page, key, -0.02, 0);
+      return red < 100 && green > 220 && blue < 100;
+    })
+    .toBe(true);
+});
+
 test('Autark centers on geolocation and manages the live location pin', async ({
   page,
   context,
