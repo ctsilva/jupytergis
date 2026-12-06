@@ -26,6 +26,8 @@ export function openEOGpuColorStyle(layer: IJGISLayer, source: IJGISSource) {
     const stops = style?.colorMap.stops;
     if (
       !style ||
+      // Categories stay with the grammar compiler.
+      style.colorMap.interpolation !== 'linear' ||
       !stops ||
       stops.length < 2 ||
       stops.some(

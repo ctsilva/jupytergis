@@ -1654,7 +1654,11 @@ export class AutarkAdapter implements IMapAdapter {
           colorStyle = openEOGpuColorStyle(layer, source);
         }
         const tileSource = isDataset
-          ? await autarkDatasetSource(source, attempt.controller.signal)
+          ? await autarkDatasetSource(
+              source,
+              attempt.controller.signal,
+              colorStyle !== undefined,
+            )
           : await this.rasterSource(sourceId, source, layer);
         if (this.pending.get(id) !== attempt) return;
         this.removeRenderedLayer(id);

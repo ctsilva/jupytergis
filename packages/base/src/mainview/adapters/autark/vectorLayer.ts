@@ -325,7 +325,7 @@ export function geometryStyle(
   };
 }
 
-type HexColor = `#${string}`;
+export type HexColor = `#${string}`;
 type ColorStop = { value: number; color: HexColor; label?: string };
 
 export function hexColor([r, g, b, alpha]: RGBA): HexColor {
