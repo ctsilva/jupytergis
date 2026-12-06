@@ -203,7 +203,7 @@ describe('Autark raster styles match OpenLayers', () => {
     }
   });
 
-  it('reads 0 as no data in a styled GeoTIFF, as OpenLayers does', async () => {
+  it('reads 0 as no data in a styled GeoTIFF, as OpenLayers does, and resolves its CRS', async () => {
     const { source } = example('geotiff_palette.jGIS', 'GeoTiffLayer');
     const signal = new AbortController().signal;
     await autarkDatasetSource(source, signal, true);
@@ -213,6 +213,9 @@ describe('Autark raster styles match OpenLayers', () => {
     );
     expect(files[0].noData).toBe(0);
     expect(files[1]).not.toHaveProperty('noData');
+    // The crop map is in EPSG:3035, which Autark's Proj4js lacks.
+    const [[{ resolveCrs }]] = createCogTileSource.mock.calls as any;
+    expect(resolveCrs('EPSG:3035')).toMatch(/\+proj=laea/);
   });
 });
 

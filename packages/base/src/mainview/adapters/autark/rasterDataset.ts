@@ -10,6 +10,8 @@ import type {
 import * as autark from '@urban-toolkit/autk-map';
 import { asArray } from 'ol/color';
 
+import { getProj4Definition } from '@/src/features/metadata/utils/crs';
+
 import { browserHeaders, type AutarkRasterSource } from './rasterSource';
 import { type HexColor, hexColor } from './vectorLayer';
 
@@ -29,6 +31,7 @@ const factories = autark as unknown as {
   createCogTileSource?: (
     options: DatasetOptions & {
       files: DatasetFile[];
+      resolveCrs?: (code: string) => string | undefined;
     },
   ) => Promise<AutarkRasterSource>;
   createGeoZarrTileSource?: (
@@ -377,6 +380,8 @@ export async function autarkDatasetSource(
         headers: browserHeaders(parameters.httpHeaders),
         ...(styled ? { noData: 0 } : {}),
       })),
+      // Autark asks for codes its Proj4js lacks, such as EPSG:3035.
+      resolveCrs: getProj4Definition,
       signal,
     });
   }
