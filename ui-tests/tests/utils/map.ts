@@ -98,7 +98,8 @@ async function mapHandle(page: Page, key: string): Promise<JSHandle> {
 // ---------------------------------------------------------------------------
 
 /**
- * Wait until the map has drawn a complete frame. OpenLayers only reports
+ * Wait for the active renderer to finish drawing and its tile requests to settle.
+ * OpenLayers only reports
  * `rendercomplete` once the tile queue is empty and no source is still loading,
  * so this replaces the fixed sleeps the snapshot tests relied on.
  */
@@ -108,6 +109,33 @@ export async function waitForMapReady(
   timeout = DEFAULT_TIMEOUT,
 ): Promise<void> {
   const map = await mapHandle(page, key);
+  const engine = await map.evaluate((instance: any) =>
+    typeof instance.getTileStats === 'function'
+      ? 'autark'
+      : typeof instance.areTilesLoaded === 'function'
+        ? 'maplibre'
+        : 'openlayers',
+  );
+  if (engine !== 'openlayers') {
+    await page.waitForFunction(
+      ({ key, engine }) => {
+        const current = (window as any).jupytergisMaps[key];
+        if (!current) return false;
+        if (engine === 'maplibre')
+          return current.loaded() && current.areTilesLoaded();
+        return (
+          current.renderStats.frameCount > 0 &&
+          current.getLayerOrder().every((id: string) => {
+            const tiles = current.getTileStats(id);
+            return !tiles || !tiles.visible || tiles.idle;
+          })
+        );
+      },
+      { key, engine },
+      { timeout },
+    );
+    return;
+  }
   await map.evaluate(async (instance: any, limit) => {
     await new Promise<void>((resolve, reject) => {
       const done = () => {
