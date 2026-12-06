@@ -546,6 +546,15 @@ button.jp-mod-styled.jp-mod-reject {
   align-items: flex-start;
 }
 
+/* The narrow layer panel covers the lower edge of the map. */
+.jGIS-Mainview-Container.jgis-narrow .autk-map-attribution {
+  top: 10px;
+  right: 40px;
+  bottom: auto !important;
+  left: auto !important;
+  max-width: calc(100% - 60px) !important;
+}
+
 body[data-notebook='specta']
   .jGIS-Mainview-Container.jgis-narrow
   .jgis-controls-toolbar {

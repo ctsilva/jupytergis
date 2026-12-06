@@ -38,5 +38,7 @@ overrides:
   react-dom: '18.3.1'
 
 minimumReleaseAgeExclude:
+  - '@urban-toolkit/autk-core@5.0.0-rc.3'
+  - '@urban-toolkit/autk-map@5.0.0-rc.3'
   - proj-codes@0.0.4
   - '@jupyter/collaboration@5.0.4'

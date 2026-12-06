@@ -8,6 +8,7 @@ import {
 import { Dialog, WidgetTracker } from '@jupyterlab/apputils';
 import { Signal } from '@lumino/signaling';
 import { RJSFSchema } from '@rjsf/utils';
+import type { AutkMap } from '@urban-toolkit/autk-map';
 import type { Map as MlMap } from 'maplibre-gl';
 import type { Map as OlMap } from 'ol';
 
@@ -41,7 +42,7 @@ declare global {
     /**
      * Access JupyterGIS map
      */
-    jupytergisMaps: { [name: string]: OlMap | MlMap };
+    jupytergisMaps: { [name: string]: OlMap | MlMap | AutkMap };
   }
 }
 

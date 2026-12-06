@@ -1,4 +1,5 @@
 import {
+  autarkRegistration,
   IMapAdapterRegistry,
   mapAdapterRegistry,
 } from '@jupytergis/base';
@@ -22,9 +23,19 @@ const rendererRegistryPlugin: JupyterFrontEndPlugin<IMapAdapterRegistry> = {
   activate: () => mapAdapterRegistry,
 };
 
+// This registration can move into a separate labextension without changing the host.
+const autarkPlugin: JupyterFrontEndPlugin<void> = {
+  id: 'jupytergis:autark:renderer',
+  autoStart: true,
+  requires: [IMapAdapterRegistry],
+  activate: (_app, registry: IMapAdapterRegistry) =>
+    registry.register('autark', autarkRegistration),
+};
+
 export * from './factory';
 export default [
   rendererRegistryPlugin,
+  autarkPlugin,
   trackerPlugin,
   jgisPlugin,
   formSchemaRegistryPlugin,

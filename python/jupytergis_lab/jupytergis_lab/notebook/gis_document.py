@@ -99,7 +99,7 @@ QGIS_UNSUPPORTED_TYPES = {
     SourceType.GeoZarrSource,
 }
 
-MapAdapterName = Literal["openlayers", "maplibre"]
+MapAdapterName = Literal["openlayers", "maplibre", "autark"]
 
 
 def _validate_map_adapter(map_adapter: str | None) -> MapAdapterName | None:
@@ -107,10 +107,10 @@ def _validate_map_adapter(map_adapter: str | None) -> MapAdapterName | None:
     if map_adapter is None:
         return None
     value = getattr(map_adapter, "value", map_adapter)
-    if value not in ("openlayers", "maplibre"):
+    if value not in ("openlayers", "maplibre", "autark"):
         raise ValueError(
             f"Unknown map adapter {map_adapter!r}. "
-            "Choose 'openlayers' or 'maplibre'."
+            "Choose 'openlayers', 'maplibre', or 'autark'."
         )
     return cast("MapAdapterName", value)
 
@@ -290,8 +290,8 @@ class GISDocument(CommWidget):
 
     :param path: the path to the file that you would like to open. If not provided, a new ephemeral widget will be created.
 
-    :param map_adapter: a built-in renderer id, such as ``"openlayers"``
-        or ``"maplibre"``. When omitted, the front end uses the
+    :param map_adapter: a built-in renderer id, such as ``"openlayers"``,
+        ``"maplibre"``, or ``"autark"``. When omitted, the front end uses the
         value saved in the file or its default renderer.
 
     Collaborative client state from the front end is mirrored into :mod:`ypywidgets`

@@ -73,6 +73,52 @@ export const MAPLIBRE_FEATURES: IMapAdapterFeatures = {
   requiresVectorTileSourceLayer: true,
 };
 
+export const AUTARK_FEATURES: IMapAdapterFeatures = {
+  name: 'Autark',
+  sources: {
+    RasterSource: true,
+    RasterDemSource: false,
+    VectorTileSource: false,
+    GeoJSONSource: true,
+    ImageSource: false,
+    ShapefileSource: false,
+    GeoTiffSource: false,
+    GeoZarrSource: false,
+    GeoPackageVectorSource: false,
+    GeoPackageRasterSource: false,
+    GeoParquetSource: false,
+    MarkerSource: false,
+    WmsTileSource: false,
+    OpenEOTileSource: false,
+    FeatureStoreSource: false,
+    PolygonSource: false,
+  },
+  layers: {
+    RasterLayer: true,
+    VectorLayer: true,
+    VectorTileLayer: false,
+    HillshadeLayer: false,
+    TerrainLayer: false,
+    StorySegmentLayer: false,
+    ImageLayer: false,
+    GeoTiffLayer: false,
+    GeoZarrLayer: false,
+    OpenEOTileLayer: false,
+    StacLayer: false,
+    PolygonLayer: false,
+    GeoJsonLayer: false,
+  },
+  drawTool: false,
+  storyMaps: false,
+  geolocation: false,
+  layerComparison: false,
+  heatmapSymbology: false,
+  clusterSymbology: false,
+  zoomRangeSymbology: false,
+  customProjections: false,
+  requiresVectorTileSourceLayer: false,
+};
+
 export const OPENLAYERS_FEATURES: IMapAdapterFeatures = {
   name: 'OpenLayers',
   sources: {
