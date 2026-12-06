@@ -1,12 +1,22 @@
-import type { IImageSource, IRasterDemSource } from '@jupytergis/schema';
+import type {
+  IFeatureStoreSource,
+  IGeoPackageRasterSource,
+  IImageSource,
+  IOpenEOTileSource,
+  IRasterDemSource,
+} from '@jupytergis/schema';
 import { AutkMap } from '@urban-toolkit/autk-map';
 
 import {
   AUTARK_FEATURES,
   type IMapAdapterFeatures,
 } from '../../mapAdapterFeatures';
+import { AutarkPointClusterLayer, clusterPlan } from './clusterLayer';
 import { AutarkGeometryEditor } from './drawTool';
+import { storeBaseline } from './featureStore';
+import { hasAutarkHeatmap, heatmapPlan } from './heatmapLayer';
 import { hasAutarkPointMarkers } from './markerSource';
+import { hasOpenEOCoordinates } from './openEO';
 import {
   hasAutarkCog,
   hasAutarkGeoZarr,
@@ -20,7 +30,10 @@ import {
 } from './rasterSource';
 import { stacRasterSource } from './stacSource';
 import { constantVectorStyle } from './vectorLayer';
-import { unsupportedAutarkVectorTiles } from './vectorTileSource';
+import {
+  autarkVectorTilePlans,
+  unsupportedAutarkVectorTiles,
+} from './vectorTileSource';
 
 export function isAutarkVectorSource(
   type: string | undefined,
@@ -43,7 +56,16 @@ export const hasAutarkImage = 'loadImage' in AutkMap.prototype;
 const hasTerrain =
   'removeTerrain' in AutkMap.prototype && 'getResolution' in AutkMap.prototype;
 const hasVectorTiles = 'loadVectorTiles' in AutkMap.prototype;
+const hasFeatureStores =
+  hasVectorTiles &&
+  Boolean(AutarkGeometryEditor) &&
+  'setVectorTileFeatureOverrides' in AutkMap.prototype;
 const hasFeatureStyles = 'setLayerLabels' in AutkMap.prototype;
+const hasOpenEO =
+  hasAutarkWmsSource && 'identifyRasterTile' in AutkMap.prototype;
+const hasGeoPackageRaster =
+  'supportsRasterTileSampling' in AutkMap &&
+  AutkMap.supportsRasterTileSampling === true;
 export const autarkProjectionCodes: readonly string[] = [
   'EPSG:3857',
   'EPSG:3395',
@@ -56,21 +78,26 @@ export const autarkFeatures: IMapAdapterFeatures = {
     ShapefileSource: true,
     GeoParquetSource: true,
     GeoPackageVectorSource: true,
+    GeoPackageRasterSource: hasGeoPackageRaster,
     PolygonSource: hasFeatureStyles,
     WmsTileSource: hasAutarkWmsSource,
     ImageSource: hasAutarkImage,
     RasterDemSource: hasTerrain || hasAutarkHillshadeSource,
     VectorTileSource: hasVectorTiles,
+    FeatureStoreSource: hasFeatureStores,
     MarkerSource: hasAutarkPointMarkers,
     GeoTiffSource: hasAutarkCog,
     GeoZarrSource: hasAutarkGeoZarr,
+    OpenEOTileSource: hasOpenEO,
   },
   layers: {
     ...AUTARK_FEATURES.layers,
     // Older JupyterGIS projects store WMS layers under this layer type.
     GeoTiffLayer: hasAutarkWmsSource || hasAutarkCog,
     GeoZarrLayer: hasAutarkGeoZarr,
+    OpenEOTileLayer: hasOpenEO,
     PolygonLayer: hasFeatureStyles,
+    GeoJsonLayer: hasFeatureStyles,
     ImageLayer: hasAutarkImage,
     StacLayer: hasAutarkImage || hasAutarkCog,
     HillshadeLayer: hasAutarkHillshadeSource,
@@ -80,12 +107,58 @@ export const autarkFeatures: IMapAdapterFeatures = {
   },
   geolocation: hasAutarkPointMarkers,
   drawTool: Boolean(AutarkGeometryEditor),
+  heatmapSymbology: hasAutarkHeatmap,
+  clusterSymbology: Boolean(AutarkPointClusterLayer),
+  identifyDeckGeoJson: hasFeatureStyles && 'queryFeatures' in AutkMap.prototype,
+  identifyOpenEO: hasOpenEO,
   storyMaps: hasAutarkPointMarkers,
   layerComparison: 'setLayerClips' in AutkMap.prototype,
   zoomRangeSymbology: 'setFeatureSkipped' in AutkMap.prototype,
   customProjections: 'getView' in AutkMap.prototype,
   projectionCodes: autarkProjectionCodes,
   unsupportedReason(layer, source) {
+    if (layer.type === 'GeoJsonLayer') {
+      if (source?.type !== 'GeoJSONSource')
+        return 'Autark requires a GeoJSON source for this layer.';
+      if (
+        layer.parameters?.extruded &&
+        !(
+          'supportsBuildingFeatureStyle' in AutkMap &&
+          AutkMap.supportsBuildingFeatureStyle
+        )
+      )
+        return 'Extruded GeoJSON requires an Autark SDK with styled extrusions.';
+      return;
+    }
+    if (source?.type === 'FeatureStoreSource') {
+      if (
+        layer.type !== 'VectorLayer' ||
+        clusterPlan(layer) ||
+        heatmapPlan(layer)
+      )
+        return 'Autark supports feature stores on ordinary vector layers.';
+      const style = constantVectorStyle(layer);
+      if ('reason' in style) return style.reason;
+      try {
+        const baseline = storeBaseline(
+          source.parameters as IFeatureStoreSource,
+        );
+        if (baseline) autarkVectorTilePlans(layer, baseline);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      return;
+    }
+    const aggregation = clusterPlan(layer) ?? heatmapPlan(layer);
+    if (aggregation) {
+      if ('reason' in aggregation) return aggregation.reason;
+      if (
+        !isAutarkVectorSource(source?.type) ||
+        source?.type === 'PolygonSource'
+      )
+        return 'Autark point aggregation requires a point vector source.';
+      return;
+    }
     if (layer.type === 'StacLayer') {
       if (!stacRasterSource(layer, hasAutarkImage))
         return 'Autark requires a STAC GeoTIFF asset or a display image with geographic bounds.';
@@ -123,6 +196,30 @@ export const autarkFeatures: IMapAdapterFeatures = {
     }
     if (source?.type === 'GeoTiffSource' || source?.type === 'GeoZarrSource')
       return unsupportedAutarkDataset(layer, source);
+    if (
+      layer.type === 'OpenEOTileLayer' ||
+      source?.type === 'OpenEOTileSource'
+    ) {
+      if (
+        layer.type !== 'OpenEOTileLayer' ||
+        source?.type !== 'OpenEOTileSource'
+      )
+        return 'Autark requires an OpenEO source for an OpenEO layer.';
+      const params = source.parameters as IOpenEOTileSource;
+      if (params?.tileServiceURL) {
+        if (!hasOpenEOCoordinates(params.tileServiceURL))
+          return 'Autark requires an XYZ URL for an OpenEO tile service.';
+      } else if (!params?.serverUrl?.trim() || !params.processGraph) {
+        return 'Autark requires an OpenEO backend and process graph.';
+      }
+      return;
+    }
+    if (source?.type === 'GeoPackageRasterSource') {
+      const params = source.parameters as IGeoPackageRasterSource;
+      if (layer.type !== 'RasterLayer' || !params?.path?.trim())
+        return 'Autark requires a GeoPackage file path for a raster layer.';
+      return;
+    }
     if (layer.type === 'RasterLayer' || layer.type === 'GeoTiffLayer')
       return unsupportedAutarkRaster(layer, source);
     if (!isAutarkVectorSource(source?.type)) {

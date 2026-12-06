@@ -34,13 +34,28 @@ interface IWmsTileOptions extends ITileRequestOptions {
   resolveUrl?: (urlTemplate: string) => Promise<string>;
 }
 
-type CustomRasterSource = IRasterTileCommon & {
+export type CustomRasterSource = IRasterTileCommon & {
+  tileSize?: number;
+  sampling?: 'nearest' | 'linear';
   loadTile(
     z: number,
     x: number,
     y: number,
     signal: AbortSignal,
-  ): Promise<ImageBitmap | { image: ImageBitmap } | null>;
+  ): Promise<
+    | ImageBitmap
+    | {
+        image: ImageBitmap;
+        raw?: {
+          width: number;
+          height: number;
+          bands: readonly Float32Array[];
+          crs: string;
+          noData?: number;
+        };
+      }
+    | null
+  >;
 };
 
 export type AutarkRasterSource =

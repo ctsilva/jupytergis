@@ -908,17 +908,18 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
       },
     });
 
-    this._contextMenu.addItem({
-      command: CommandIDs.deleteSelectedFeatures,
-      selector: '.ol-viewport',
-      rank: 0,
-    });
-
-    this._contextMenu.addItem({
-      command: CommandIDs.editSelectedFeature,
-      selector: '.ol-viewport',
-      rank: 1,
-    });
+    for (const selector of ['.ol-viewport', '.jp-gis-autark-canvas']) {
+      this._contextMenu.addItem({
+        command: CommandIDs.deleteSelectedFeatures,
+        selector,
+        rank: 0,
+      });
+      this._contextMenu.addItem({
+        command: CommandIDs.editSelectedFeature,
+        selector,
+        rank: 1,
+      });
+    }
 
     this._contextMenu.addItem({
       command: CommandIDs.addAnnotation,

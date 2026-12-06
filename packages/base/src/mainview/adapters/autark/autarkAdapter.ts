@@ -1,4 +1,7 @@
 import type {
+  IFeatureStoreSource,
+  IGeoPackageRasterSource,
+  IGrammarSymbologyState,
   IHillshadeLayer,
   IIdentifiedFeature,
   IImageSource,
@@ -8,6 +11,8 @@ import type {
   IJGISUIState,
   IJupyterGISModel,
   IMarkerSource,
+  IOpenEOTileLayer,
+  IOpenEOTileSource,
   IStorySegmentLayer,
   ITerrainLayer,
   IVectorTileSource,
@@ -26,6 +31,7 @@ import { get as getProjection } from 'ol/proj';
 import proj4 from 'proj4';
 
 import { NOOP_DRAW_TOOL } from '@/src/features/draw-tool/drawToolAdapter';
+import { openEOTileServiceUrl } from '@/src/features/layers/openeo/connection';
 import { getProj4Definition } from '@/src/features/metadata/utils/crs';
 import { maybeProxied } from '@/src/shared/proxy';
 import { loadFile, throttle } from '@/src/tools';
@@ -44,13 +50,23 @@ import {
   hasAutarkImage,
   isAutarkVectorSource,
 } from './capabilities';
+import {
+  AutarkPointClusterLayer,
+  clusterPlan,
+  pointCollection,
+} from './clusterLayer';
+import { deckExtrusionOptions, deckGeoJsonGroups } from './deckGeoJson';
 import { AutarkDrawTool, AutarkGeometryEditor } from './drawTool';
+import { storeBaseline, storeFeatureId, storeOverlay } from './featureStore';
+import { autarkGeoPackageRasterSource } from './geoPackageRaster';
+import { heatmapPlan, type AutarkHeatmapOptions } from './heatmapLayer';
 import {
   loadMarkerImage,
   markerCollection,
   markerColor,
   type AutarkPointMarker,
 } from './markerSource';
+import { autarkOpenEOSource } from './openEO';
 import { polygonCollection } from './polygonSource';
 import { autarkDatasetSource, autarkRasterColorStyle } from './rasterDataset';
 import {
@@ -83,6 +99,8 @@ interface RenderedGroup {
   sourceIndices: number[];
   size?: number;
   updateZoomStyle?: (zoom: number) => void;
+  cluster?: InstanceType<NonNullable<typeof AutarkPointClusterLayer>>;
+  heatmap?: { opacityFactor: number };
 }
 
 interface LoadedTerrain {
@@ -102,6 +120,18 @@ interface TileFeatureHit {
   tile: { z: number; x: number; y: number };
 }
 
+interface VectorTileGroup {
+  id: string;
+  opacityFactor: number;
+}
+
+interface RenderedFeatureStore {
+  storeId: string;
+  baselineKey: string;
+  overlayKey: string;
+  baseline: VectorTileGroup[];
+}
+
 type LoadedLayer =
   | {
       type: 'RasterLayer';
@@ -113,7 +143,7 @@ type LoadedLayer =
   | {
       type: 'VectorTileLayer';
       sourceId: string;
-      groups: Array<{ id: string; opacityFactor: number }>;
+      groups: VectorTileGroup[];
       styleKey: string;
     }
   | {
@@ -123,6 +153,7 @@ type LoadedLayer =
       features: Collection['features'];
       groups: RenderedGroup[];
       styleKey: string;
+      featureStore?: RenderedFeatureStore;
     };
 
 interface GeographicView {
@@ -148,6 +179,8 @@ const vectorStyleKey = (layer: IJGISLayer) =>
     layer.filters,
     layer.parameters?.filled,
     layer.parameters?.stroked,
+    layer.parameters?.extruded,
+    layer.parameters?.wireframe,
   ]);
 const rasterStyleKey = (layer: IJGISLayer) =>
   JSON.stringify([
@@ -187,7 +220,9 @@ type EmbeddedMap = AutkMap & {
     id: string,
     params:
       | {
-          featureStyle: ReturnType<typeof resolveVectorFeatureStyle>;
+          featureStyle:
+            | Partial<NonNullable<ReturnType<typeof resolveVectorFeatureStyle>>>
+            | undefined;
         }
       | { pointMarker: AutarkPointMarker | undefined },
   ): void;
@@ -202,6 +237,7 @@ type EmbeddedMap = AutkMap & {
     options?: { sourceCrs?: string },
   ): void;
   loadVectorTiles?(params: AutarkVectorTileOptions & { id: string }): void;
+  loadHeatmap?(id: string, options: AutarkHeatmapOptions): void;
   queryVectorTileFeatures?(
     x: number,
     y: number,
@@ -210,6 +246,16 @@ type EmbeddedMap = AutkMap & {
   setVectorTileSelection?(
     layer: string,
     features: readonly TileFeatureId[],
+  ): void;
+  setVectorTileFeatureOverrides?(
+    layer: string,
+    overrides: {
+      hidden: readonly string[];
+      colors: ReadonlyMap<
+        string,
+        { r: number; g: number; b: number; alpha: number }
+      >;
+    },
   ): void;
   setFeatureSkipped?(layer: string, features: readonly number[]): void;
   setLayerLabels?(
@@ -260,8 +306,12 @@ export class AutarkAdapter implements IMapAdapter {
   constructor(private readonly model: IJupyterGISModel) {}
 
   get supportedFeatures() {
-    return this.activeTerrain && autarkFeatures.layerComparison
-      ? { ...autarkFeatures, layerComparison: false }
+    return this.activeTerrain
+      ? {
+          ...autarkFeatures,
+          layerComparison: false,
+          identifyDeckGeoJson: false,
+        }
       : autarkFeatures;
   }
   get drawTool() {
@@ -284,6 +334,7 @@ export class AutarkAdapter implements IMapAdapter {
   private hasLocationLayer = false;
   private readonly markerImages = new Map<string, Promise<ImageBitmap>>();
   private readonly sourceViews = new Map<string, IJGISSource>();
+  private readonly openEOServices = new Map<string, Promise<string>>();
   private navigationEnabled = true;
   private zoomFromControl = false;
   private viewFrame?: number;
@@ -326,6 +377,7 @@ export class AutarkAdapter implements IMapAdapter {
     this.callbacks = options.callbacks;
     this.controlsTarget = options.controlsTarget ?? target;
     const canvas = document.createElement('canvas');
+    canvas.classList.add('jp-gis-autark-canvas');
     canvas.style.cssText = 'width: 100%; height: 100%; display: block';
     target.appendChild(canvas);
     const map = new AutkMap(canvas, {
@@ -347,6 +399,7 @@ export class AutarkAdapter implements IMapAdapter {
           map,
           this.model,
           this.callbacks,
+          (id, position) => this.pickStoreBaseline(map, id, position),
         );
       }
       const [x, y] = options.lonLat ?? options.center ?? [0, 0];
@@ -383,6 +436,7 @@ export class AutarkAdapter implements IMapAdapter {
     this.tileErrors.clear();
     this.vectorSources.clear();
     this.sourceViews.clear();
+    this.openEOServices.clear();
     for (const image of this.markerImages.values())
       void image.then(
         (bitmap) => bitmap.close(),
@@ -412,14 +466,41 @@ export class AutarkAdapter implements IMapAdapter {
         event.clientY - rect.top,
       );
     };
+    let contextMenuRequest = 0;
+    let preparedContextMenu: MouseEvent | undefined;
     canvas.addEventListener(
       'contextmenu',
       (event) => {
         const position = pointerPosition(event);
-        this.callbacks?.onContextMenu?.(
-          event,
-          position ? proj4('EPSG:4326', this.projection, position) : null,
-        );
+        const request = ++contextMenuRequest;
+        const open = () => {
+          if (!signal.aborted && request === contextMenuRequest)
+            this.callbacks?.onContextMenu?.(
+              event,
+              position ? proj4('EPSG:4326', this.projection, position) : null,
+            );
+        };
+        const pending =
+          event !== preparedContextMenu &&
+          position &&
+          this.model.currentMode === 'drawing'
+            ? this.drawing?.prepareContextMenu(position)
+            : undefined;
+        if (!pending) {
+          open();
+          return;
+        }
+        void pending.then(() => {
+          if (signal.aborted || request !== contextMenuRequest) return;
+          // Lumino matches selectors while the event has a current target.
+          preparedContextMenu = new MouseEvent('contextmenu', {
+            clientX: event.clientX,
+            clientY: event.clientY,
+            button: event.button,
+          });
+          canvas.dispatchEvent(preparedContextMenu);
+          preparedContextMenu = undefined;
+        });
       },
       { signal },
     );
@@ -584,8 +665,8 @@ export class AutarkAdapter implements IMapAdapter {
       this.tileErrors.set(layerId, message);
       for (const layer of this.loaded.values()) {
         if (
-          layer.type === 'VectorTileLayer' &&
-          layer.groups.some((group) => group.id === layerId)
+          this.baselineGroups(layer).some((group) => group.id === layerId) &&
+          layer.sourceId
         ) {
           this.publishSourceStatus(layer.sourceId, false, message);
           break;
@@ -619,7 +700,11 @@ export class AutarkAdapter implements IMapAdapter {
     for (const { layerId, total: count, ready, fallback, idle } of layers) {
       total += count;
       loaded += idle ? count : ready;
-      const layer = this.loaded.get(layerId);
+      const layer =
+        this.loaded.get(layerId) ??
+        [...this.loaded.values()].find((candidate) =>
+          this.baselineGroups(candidate).some((group) => group.id === layerId),
+        );
       if (!layer?.sourceId || count === 0) continue;
       if (ready + fallback > 0) {
         sources.set(layer.sourceId, { available: true });
@@ -705,16 +790,8 @@ export class AutarkAdapter implements IMapAdapter {
       );
       return;
     }
-    if (layer.type === 'VectorTileLayer' && map.queryVectorTileFeatures) {
-      const groups = await Promise.all(
-        layer.groups.map(async (group) => ({
-          group,
-          hits: await map.queryVectorTileFeatures!(x, y, {
-            layer: group.id,
-            tolerance: 5,
-          }),
-        })),
-      );
+    if (layer.type === 'VectorTileLayer') {
+      const groups = await this.queryTileGroups(map, layer.groups, x, y, 5);
       if (!isCurrent()) return;
       this.clearIdentifyHighlight();
       this.identifiedLayer = id;
@@ -742,24 +819,31 @@ export class AutarkAdapter implements IMapAdapter {
         }
       }
       this.setTileIdentifyHighlight(
-        layer,
+        layer.groups,
         [...this.identifiedTiles.values()].flat(),
       );
       this.model.syncIdentifiedFeatures([...entries.values()], mainViewId);
       return;
     }
     if (layer.type !== 'VectorLayer' || !map.queryFeatures) return;
+    const baseline = this.baselineGroups(layer);
     const indices = new Set<number>();
     for (const group of layer.groups) {
+      if (group.heatmap) continue;
       const hits = await map.queryFeatures(x, y, {
         layer: group.id,
         tolerance: 5,
       });
       for (const local of hits) {
-        const index = group.sourceIndices[local];
-        if (index !== undefined) indices.add(index);
+        for (const member of group.cluster?.getMemberIndices(local) ?? [
+          local,
+        ]) {
+          const index = group.sourceIndices[member];
+          if (index !== undefined) indices.add(index);
+        }
       }
     }
+    const tileHits = await this.queryTileGroups(map, baseline, x, y, 5);
     if (!isCurrent()) return;
 
     this.clearIdentifyHighlight();
@@ -771,7 +855,10 @@ export class AutarkAdapter implements IMapAdapter {
       .flatMap((index) => {
         const feature = layer.features[index];
         if (!feature) return [];
-        const featureId = JSON.stringify([id, index]);
+        const featureId =
+          layer.featureStore && feature.id !== undefined
+            ? String(feature.id)
+            : JSON.stringify([id, index]);
         this.identifiedIndices.set(featureId, index);
         return [
           {
@@ -785,7 +872,91 @@ export class AutarkAdapter implements IMapAdapter {
           },
         ];
       });
+    const seen = new Set(entries.map((entry) => entry.feature._id));
+    const records =
+      layer.featureStore &&
+      this.model.getFeatureStoreFeatures(layer.featureStore.storeId);
+    for (const { group, hits } of tileHits) {
+      for (const hit of hits) {
+        const featureId = storeFeatureId(hit.properties);
+        if (!featureId || this.identifiedIndices.has(featureId)) continue;
+        const pendingDelete = records && records[featureId]?.deleted;
+        if (!seen.has(featureId)) {
+          seen.add(featureId);
+          entries.push({
+            feature: {
+              ...hit.properties,
+              ...(pendingDelete ? { 'Pending delete': true } : {}),
+              _id: featureId,
+              _geometry: null,
+              _mapPosition: anchor,
+            },
+            floaterOpen: this.model.isStoryPresentationActive(),
+          });
+        }
+        if (!pendingDelete) {
+          const matches = this.identifiedTiles.get(featureId) ?? [];
+          matches.push({ layer: group.id, id: featureId });
+          this.identifiedTiles.set(featureId, matches);
+        }
+      }
+    }
+    this.setTileIdentifyHighlight(
+      baseline,
+      [...this.identifiedTiles.values()].flat(),
+    );
     this.model.syncIdentifiedFeatures(entries, mainViewId);
+  }
+
+  private queryTileGroups(
+    map: EmbeddedMap,
+    groups: readonly VectorTileGroup[],
+    x: number,
+    y: number,
+    tolerance: number,
+  ) {
+    return Promise.all(
+      groups.map(async (group) => ({
+        group,
+        hits:
+          (await map.queryVectorTileFeatures?.(x, y, {
+            layer: group.id,
+            tolerance,
+          })) ?? [],
+      })),
+    );
+  }
+
+  private async pickStoreBaseline(
+    map: EmbeddedMap,
+    id: string,
+    [lon, lat]: number[],
+  ): Promise<string | undefined> {
+    const layer = this.loaded.get(id);
+    const groups = this.baselineGroups(layer);
+    if (
+      !groups.length ||
+      this.map !== map ||
+      ('hasTerrain' in map && map.hasTerrain)
+    )
+      return;
+    const at = map.lonLatToScreen(lon, lat);
+    const bounds = map.canvas.getBoundingClientRect();
+    if (!at || !bounds.width || !bounds.height) return;
+    const x = (at[0] * map.canvas.clientWidth) / bounds.width;
+    const y = (at[1] * map.canvas.clientHeight) / bounds.height;
+    const hits = await this.queryTileGroups(map, groups, x, y, 8);
+    if (
+      this.map === map &&
+      this.baselineGroups(this.loaded.get(id)) === groups
+    ) {
+      for (const { hits: features } of hits.reverse()) {
+        for (const hit of features) {
+          const featureId = storeFeatureId(hit.properties);
+          if (featureId) return featureId;
+        }
+      }
+    }
   }
 
   private clearIdentifyHighlight(): void {
@@ -795,18 +966,17 @@ export class AutarkAdapter implements IMapAdapter {
       : undefined;
     if (layer?.type === 'VectorLayer')
       this.setIdentifyHighlight(layer, new Set());
-    if (layer?.type === 'VectorTileLayer')
-      this.setTileIdentifyHighlight(layer, []);
+    this.setTileIdentifyHighlight(this.baselineGroups(layer), []);
     this.identifiedLayer = undefined;
     this.identifiedIndices.clear();
     this.identifiedTiles.clear();
   }
 
   private setTileIdentifyHighlight(
-    layer: Extract<LoadedLayer, { type: 'VectorTileLayer' }>,
+    groups: readonly VectorTileGroup[],
     matches: readonly { layer: string; id: TileFeatureId }[],
   ): void {
-    for (const group of layer.groups) {
+    for (const group of groups) {
       this.map?.setVectorTileSelection?.(
         group.id,
         matches.flatMap((entry) =>
@@ -821,10 +991,12 @@ export class AutarkAdapter implements IMapAdapter {
     indices: ReadonlySet<number>,
   ): void {
     for (const group of layer.groups) {
+      if (group.heatmap) continue;
       const local = group.sourceIndices.flatMap((index, localIndex) =>
         indices.has(index) ? [localIndex] : [],
       );
-      this.map?.setFeatureSelection?.(group.id, local);
+      if (group.cluster) group.cluster.setSelection(local);
+      else this.map?.setFeatureSelection?.(group.id, local);
     }
   }
 
@@ -862,14 +1034,27 @@ export class AutarkAdapter implements IMapAdapter {
 
   private syncMapOrder(): void {
     this.map?.setLayerOrder(
-      this.order.flatMap((id) => {
-        const layer = this.loaded.get(id);
-        if (layer?.type === 'VectorLayer' || layer?.type === 'VectorTileLayer')
-          return layer.groups.map((group) => group.id);
-        return layer && layer.type !== 'TerrainLayer' ? [id] : [];
-      }),
+      this.order.flatMap((id) => this.nativeLayerIds(id)),
     );
     if (this.comparison) this.setLayerComparison(this.comparison);
+  }
+
+  private baselineGroups(layer?: LoadedLayer): readonly VectorTileGroup[] {
+    if (layer?.type === 'VectorTileLayer') return layer.groups;
+    return layer?.type === 'VectorLayer'
+      ? (layer.featureStore?.baseline ?? [])
+      : [];
+  }
+
+  private nativeLayerIds(id: string): string[] {
+    const layer = this.loaded.get(id);
+    if (layer?.type === 'VectorLayer')
+      return [...this.baselineGroups(layer), ...layer.groups].map(
+        (group) => group.id,
+      );
+    if (layer?.type === 'VectorTileLayer')
+      return layer.groups.map((group) => group.id);
+    return layer && layer.type !== 'TerrainLayer' ? [id] : [];
   }
 
   private syncTerrain(): void {
@@ -910,6 +1095,23 @@ export class AutarkAdapter implements IMapAdapter {
     sourceLayer: string | undefined,
     source: Awaited<ReturnType<typeof autarkVectorTileSource>>,
   ): void {
+    const groups = this.createVectorTileGroups(map, layer, source, sourceLayer);
+    this.removeRenderedLayer(id);
+    this.loaded.set(id, {
+      type: 'VectorTileLayer',
+      sourceId,
+      groups,
+      styleKey: vectorStyleKey(layer),
+    });
+  }
+
+  private createVectorTileGroups(
+    map: EmbeddedMap,
+    layer: IJGISLayer,
+    source: Awaited<ReturnType<typeof autarkVectorTileSource>>,
+    sourceLayer?: string,
+    featureIdProperty?: string,
+  ): VectorTileGroup[] {
     if (!map.loadVectorTiles)
       throw new Error('This Autark build does not support vector tiles.');
     const opacity = layer.parameters?.opacity ?? 1;
@@ -918,14 +1120,14 @@ export class AutarkAdapter implements IMapAdapter {
       source,
       sourceLayer,
     );
-    const groups: Extract<LoadedLayer, { type: 'VectorTileLayer' }>['groups'] =
-      [];
+    const groups: VectorTileGroup[] = [];
     try {
       for (const plan of plans) {
         const mapId = `${this.groupPrefix}-${crypto.randomUUID()}`;
         const opacityFactor = plan.renderInfo.opacity ?? 1;
         map.loadVectorTiles({
           ...plan.options,
+          featureIdProperty,
           id: mapId,
           opacity: opacity * opacityFactor,
         });
@@ -940,13 +1142,66 @@ export class AutarkAdapter implements IMapAdapter {
       for (const group of groups) map.removeLayer(group.id);
       throw error;
     }
-    this.removeRenderedLayer(id);
-    this.loaded.set(id, {
-      type: 'VectorTileLayer',
-      sourceId,
-      groups,
-      styleKey: vectorStyleKey(layer),
-    });
+    return groups;
+  }
+
+  private replaceFeatureStore(
+    map: EmbeddedMap,
+    id: string,
+    layer: IJGISLayer,
+    sourceId: string,
+    params: IFeatureStoreSource,
+  ): void {
+    const { storeId } = params;
+    const entries = Object.values(this.model.getFeatureStoreFeatures(storeId));
+    const source = storeBaseline(params);
+    const styleKey = vectorStyleKey(layer);
+    const baselineKey = JSON.stringify([
+      storeId,
+      source?.urlTemplate,
+      params.attribution,
+      styleKey,
+    ]);
+    const overlayKey = JSON.stringify(entries);
+    const prior = this.loaded.get(id);
+    const previous =
+      prior?.type === 'VectorLayer' ? prior.featureStore : undefined;
+    if (
+      previous?.baselineKey === baselineKey &&
+      previous.overlayKey === overlayKey
+    )
+      return;
+    const reuse = previous?.baselineKey === baselineKey;
+    const baseline = reuse
+      ? previous.baseline
+      : source
+        ? this.createVectorTileGroups(map, layer, source, undefined, 'id')
+        : [];
+    try {
+      const collection = vectorCollection(storeOverlay(entries));
+      this.replaceVectorLayer(map, id, sourceId, layer, collection, undefined, {
+        storeId,
+        baseline,
+        baselineKey,
+        overlayKey,
+      });
+    } catch (error) {
+      if (!reuse) for (const group of baseline) this.removeGroup(group);
+      throw error;
+    }
+    const hidden: string[] = [];
+    const colors = new Map<
+      string,
+      { r: number; g: number; b: number; alpha: number }
+    >();
+    const pendingDelete = { r: 209, g: 55, b: 47, alpha: 1 };
+    for (const entry of entries) {
+      if (entry.deleted) colors.set(entry.id, pendingDelete);
+      else if (entry.geometry) hidden.push(entry.id);
+    }
+    for (const group of baseline)
+      map.setVectorTileFeatureOverrides?.(group.id, { hidden, colors });
+    this.publishSourceStatus(sourceId, true);
   }
 
   private replaceVectorLayer(
@@ -956,7 +1211,88 @@ export class AutarkAdapter implements IMapAdapter {
     layer: IJGISLayer,
     { features, groups }: ReturnType<typeof vectorCollection>,
     pointMarker?: AutarkPointMarker,
+    featureStore?: RenderedFeatureStore,
   ): void {
+    const aggregation = clusterPlan(layer) ?? heatmapPlan(layer);
+    if (aggregation) {
+      if ('reason' in aggregation) throw new Error(aggregation.reason);
+      if (groups.some((group) => group.family !== 'points'))
+        throw new Error('Autark requires point or multipoint features.');
+      const points = groups[0]?.collection ?? {
+        type: 'FeatureCollection',
+        features: [],
+      };
+      const skipped = new Set(
+        vectorSkippedFeatures(
+          layer,
+          aggregation.type === 'heatmap' ? aggregation : {},
+          points,
+        ),
+      );
+      const { collection, sourceIndices } = pointCollection(
+        points,
+        groups[0]?.sourceIndices ?? [],
+        skipped,
+      );
+      const mapId = `${this.groupPrefix}-${crypto.randomUUID()}`;
+      const rendered: RenderedGroup = {
+        id: mapId,
+        family: 'points',
+        sourceIndices,
+      };
+      if (aggregation.type === 'cluster') {
+        if (!AutarkPointClusterLayer)
+          throw new Error('This Autark version does not support clustering.');
+        rendered.cluster = new AutarkPointClusterLayer(
+          map,
+          mapId,
+          collection,
+          aggregation,
+        );
+      } else {
+        if (!map.loadHeatmap)
+          throw new Error('This Autark version does not support heatmaps.');
+        map.loadHeatmap(mapId, { ...aggregation, collection });
+        rendered.heatmap = { opacityFactor: aggregation.opacityFactor };
+        rendered.sourceIndices = [];
+      }
+      let renderedGroups = [rendered];
+      try {
+        map.updateRenderInfo(mapId, {
+          ...(aggregation.type === 'cluster'
+            ? aggregation.renderInfo
+            : { minZoom: aggregation.minZoom, maxZoom: aggregation.maxZoom }),
+          isSkip: layer.visible === false,
+        });
+        if (aggregation.type === 'heatmap' && aggregation.companion) {
+          this.replaceVectorLayer(map, id, sourceId, aggregation.companion, {
+            features,
+            groups,
+          });
+          const companion = this.loaded.get(id);
+          if (companion?.type === 'VectorLayer') {
+            renderedGroups =
+              aggregation.index === 0
+                ? [rendered, ...companion.groups]
+                : [...companion.groups, rendered];
+          }
+        } else {
+          this.removeRenderedLayer(id);
+        }
+      } catch (error) {
+        this.removeGroup(rendered);
+        throw error;
+      }
+      this.loaded.set(id, {
+        sourceId,
+        type: 'VectorLayer',
+        documentType: layer.type,
+        features,
+        groups: renderedGroups,
+        styleKey: vectorStyleKey(layer),
+      });
+      return;
+    }
     const style = constantVectorStyle(layer);
     if ('reason' in style) throw new Error(style.reason);
     const descriptions = groups.map((group) => {
@@ -984,7 +1320,12 @@ export class AutarkAdapter implements IMapAdapter {
     try {
       for (const { group, geometry, thematic } of descriptions) {
         const existing = retainSingle
-          ? previousGroups.find((entry) => entry.family === group.family)
+          ? previousGroups.find(
+              (entry) =>
+                !entry.cluster &&
+                !entry.heatmap &&
+                entry.family === group.family,
+            )
           : undefined;
         const mapId =
           existing?.id ??
@@ -1078,7 +1419,14 @@ export class AutarkAdapter implements IMapAdapter {
     }
     for (const entry of previousGroups) {
       if (!rendered.some((group) => group.id === entry.id))
-        map.removeLayer(entry.id);
+        this.removeGroup(entry);
+    }
+    if (
+      previous?.type === 'VectorLayer' &&
+      previous.featureStore?.baseline !== featureStore?.baseline
+    ) {
+      for (const group of this.baselineGroups(previous))
+        this.removeGroup(group);
     }
     this.loaded.set(id, {
       sourceId,
@@ -1086,6 +1434,76 @@ export class AutarkAdapter implements IMapAdapter {
       documentType: layer.type,
       features,
       groups: rendered,
+      styleKey: vectorStyleKey(layer),
+      featureStore,
+    });
+  }
+
+  private replaceDeckGeoJson(
+    map: EmbeddedMap,
+    id: string,
+    sourceId: string,
+    layer: IJGISLayer,
+    data: ReturnType<typeof vectorCollection>,
+  ): void {
+    const resolution =
+      map.getResolution?.() ?? WORLD_METERS_PER_TILE_PIXEL / 2 ** this.zoom;
+    // Deck.gl elevations are ground meters. Both supported Autark projections
+    // use Mercator coordinates, whose local scale increases with latitude.
+    const scaleAtLatitude = (latitude: number) => {
+      const radians =
+        (Math.min(89.999999, Math.max(-89.999999, latitude)) * Math.PI) / 180;
+      const eccentricitySquared =
+        this.projection === 'EPSG:3395' ? 0.00669437999014 : 0;
+      return (
+        Math.sqrt(1 - eccentricitySquared * Math.sin(radians) ** 2) /
+        Math.cos(radians)
+      );
+    };
+    const plans = deckGeoJsonGroups(layer, data, resolution, scaleAtLatitude);
+    const groups: RenderedGroup[] = [];
+    try {
+      for (const plan of plans) {
+        const mapId = `${this.groupPrefix}-${crypto.randomUUID()}`;
+        map.loadCollection(mapId, {
+          collection: plan.collection,
+          type: plan.type,
+          sourceCrs: 'EPSG:4326',
+          loadConfig:
+            plan.type === 'buildings' ? deckExtrusionOptions : undefined,
+        });
+        const group: RenderedGroup = {
+          id: mapId,
+          family: plan.family,
+          sourceIndices: plan.sourceIndices,
+          updateZoomStyle:
+            plan.zoomSizes &&
+            ((zoom) => {
+              const resolution =
+                map.getResolution?.() ??
+                WORLD_METERS_PER_TILE_PIXEL / 2 ** zoom;
+              map.updateRenderInfo(mapId, plan.zoomSizes!(resolution));
+            }),
+        };
+        groups.push(group);
+        map.updateRenderInfo(mapId, {
+          ...plan.renderInfo,
+          isSkip: layer.visible === false,
+        });
+        map.updateRenderInfo(mapId, { featureStyle: plan.featureStyle });
+        if (plan.skipped.length) map.setFeatureSkipped?.(mapId, plan.skipped);
+      }
+    } catch (error) {
+      for (const group of groups) this.removeGroup(group);
+      throw error;
+    }
+    this.removeRenderedLayer(id);
+    this.loaded.set(id, {
+      type: 'VectorLayer',
+      documentType: layer.type,
+      sourceId,
+      groups,
+      features: data.features,
       styleKey: vectorStyleKey(layer),
     });
   }
@@ -1126,7 +1544,19 @@ export class AutarkAdapter implements IMapAdapter {
         throw new Error(reason ?? 'The layer source is missing.');
       }
       const isSkip = layer.visible === false;
-      if (isAutarkVectorSource(source.type) || source.type === 'MarkerSource') {
+      if (source.type === 'FeatureStoreSource') {
+        if (!sourceId) throw new Error('The feature store source is missing.');
+        this.replaceFeatureStore(
+          map,
+          id,
+          layer,
+          sourceId,
+          source.parameters as IFeatureStoreSource,
+        );
+      } else if (
+        isAutarkVectorSource(source.type) ||
+        source.type === 'MarkerSource'
+      ) {
         if (!sourceId) throw new Error('The vector layer source is missing.');
         const [collection, marker] = await Promise.all([
           this.loadVectors(sourceId, source),
@@ -1135,7 +1565,10 @@ export class AutarkAdapter implements IMapAdapter {
             : undefined,
         ]);
         if (this.pending.get(id) !== attempt) return;
-        this.replaceVectorLayer(map, id, sourceId, layer, collection, marker);
+        if (layer.type === 'GeoJsonLayer')
+          this.replaceDeckGeoJson(map, id, sourceId, layer, collection);
+        else
+          this.replaceVectorLayer(map, id, sourceId, layer, collection, marker);
       } else if (source.type === 'VectorTileSource') {
         if (!sourceId) throw new Error('The vector tile source is missing.');
         const vectorSource = await autarkVectorTileSource(
@@ -1212,8 +1645,6 @@ export class AutarkAdapter implements IMapAdapter {
         if (this.pending.get(id) !== attempt) return;
         map.updateRenderInfo(id, { isSkip });
       } else {
-        const resolveUrl = (url: string, httpHeaders?: string) =>
-          maybeProxied(url, this.model, httpHeaders);
         const isDataset =
           source.type === 'GeoTiffSource' || source.type === 'GeoZarrSource';
         const colorStyle = isDataset
@@ -1221,13 +1652,7 @@ export class AutarkAdapter implements IMapAdapter {
           : undefined;
         const tileSource = isDataset
           ? await autarkDatasetSource(source, attempt.controller.signal)
-          : layer.type === 'HillshadeLayer'
-            ? await autarkHillshadeSource(
-                source,
-                resolveUrl,
-                (layer.parameters as IHillshadeLayer).shadowColor,
-              )
-            : await autarkTileSource(source, resolveUrl);
+          : await this.rasterSource(sourceId, source, layer);
         if (this.pending.get(id) !== attempt) return;
         this.removeRenderedLayer(id);
         map.loadTiles(id, {
@@ -1261,6 +1686,48 @@ export class AutarkAdapter implements IMapAdapter {
         if (!this.pending.size) this.callbacks?.onAllLayersSettled?.();
       }
     }
+  }
+
+  private async rasterSource(
+    sourceId: string | undefined,
+    source: IJGISSource,
+    layer: IJGISLayer,
+  ): Promise<AutarkRasterSource> {
+    const resolveUrl = (url: string, httpHeaders?: string) =>
+      maybeProxied(url, this.model, httpHeaders);
+    if (layer.type === 'HillshadeLayer') {
+      return autarkHillshadeSource(
+        source,
+        resolveUrl,
+        (layer.parameters as IHillshadeLayer).shadowColor,
+      );
+    }
+    if (source.type === 'GeoPackageRasterSource') {
+      return autarkGeoPackageRasterSource(
+        source.parameters as IGeoPackageRasterSource,
+        source.name,
+        this.model,
+      );
+    }
+    if (source.type === 'OpenEOTileSource' && sourceId) {
+      let service = this.openEOServices.get(sourceId);
+      if (!service) {
+        const pending = openEOTileServiceUrl(
+          source.parameters as IOpenEOTileSource,
+        ).catch((error: unknown) => {
+          if (this.openEOServices.get(sourceId) === pending)
+            this.openEOServices.delete(sourceId);
+          throw error;
+        });
+        this.openEOServices.set(sourceId, pending);
+        service = pending;
+      }
+      const state = (layer.parameters as IOpenEOTileLayer).symbologyState as
+        | IGrammarSymbologyState
+        | undefined;
+      return autarkOpenEOSource(await service, source.name, state);
+    }
+    return autarkTileSource(source, resolveUrl);
   }
 
   private loadVectors(id: string, source: IJGISSource) {
@@ -1362,15 +1829,21 @@ export class AutarkAdapter implements IMapAdapter {
     this.loaded.delete(id);
     this.tileErrors.delete(id);
     if (loaded?.type === 'VectorLayer' || loaded?.type === 'VectorTileLayer') {
-      for (const group of loaded.groups) {
-        this.tileErrors.delete(group.id);
-        this.map?.removeLayer(group.id);
-      }
+      for (const group of loaded.groups) this.removeGroup(group);
+      if (loaded.type === 'VectorLayer')
+        for (const group of this.baselineGroups(loaded))
+          this.removeGroup(group);
     } else if (loaded?.type === 'TerrainLayer') {
       this.syncTerrain();
     } else if (loaded) {
       this.map?.removeLayer(id);
     }
+  }
+
+  private removeGroup(group: Pick<RenderedGroup, 'id' | 'cluster'>): void {
+    this.tileErrors.delete(group.id);
+    if (group.cluster) group.cluster.destroy();
+    else this.map?.removeLayer(group.id);
   }
 
   private clearLayer(id: string): void {
@@ -1426,6 +1899,28 @@ export class AutarkAdapter implements IMapAdapter {
         this.map &&
         loaded.styleKey === vectorStyleKey(layer)
       ) {
+        for (const group of this.baselineGroups(loaded)) {
+          this.map.updateRenderInfo(group.id, {
+            isSkip,
+            opacity: (layer.parameters?.opacity ?? 1) * group.opacityFactor,
+          });
+        }
+        if (
+          layer.type === 'GeoJsonLayer' ||
+          loaded.groups.some((group) => group.cluster || group.heatmap)
+        ) {
+          for (const group of loaded.groups) {
+            this.map.updateRenderInfo(group.id, {
+              opacity:
+                (layer.parameters?.opacity ?? 1) *
+                (group.heatmap?.opacityFactor ?? 1),
+              isSkip,
+            });
+          }
+          if (!this.pending.has(id)) return;
+          await this.replaceLayer(id, layer);
+          return;
+        }
         const style = constantVectorStyle(layer);
         if (!('reason' in style)) {
           const styles = loaded.groups.map((group) => ({
@@ -1473,9 +1968,12 @@ export class AutarkAdapter implements IMapAdapter {
     if (source) this.sourceViews.set(id, source);
     else this.sourceViews.delete(id);
     this.vectorSources.delete(id);
+    this.openEOServices.delete(id);
     this.sourceStatus.delete(id);
-    if (this.drawing?.currentDrawSourceId === id)
+    if (this.drawing?.currentDrawSourceId === id) {
+      this.drawing.resetBaselineSelection();
       this.drawing.updateSnapTargets();
+    }
     await Promise.all(
       this.order.map(async (layerId) => {
         const layer = this.model.getLayer(layerId);
@@ -1490,6 +1988,7 @@ export class AutarkAdapter implements IMapAdapter {
   removeSource(id: string): void {
     this.sourceViews.delete(id);
     this.vectorSources.delete(id);
+    this.openEOServices.delete(id);
     this.sourceStatus.delete(id);
     for (const layerId of this.order) {
       if (
@@ -1760,9 +2259,9 @@ export class AutarkAdapter implements IMapAdapter {
     }
     const tileHits =
       id === undefined ? undefined : this.identifiedTiles.get(id);
-    if (layer?.type === 'VectorTileLayer' && tileHits) {
+    if (tileHits) {
       this.map?.setGeometryHighlight?.(null);
-      this.setTileIdentifyHighlight(layer, tileHits);
+      this.setTileIdentifyHighlight(this.baselineGroups(layer), tileHits);
       return;
     }
     const geometry =
@@ -1873,12 +2372,8 @@ export class AutarkAdapter implements IMapAdapter {
         [left, [0, 0, split, 1]],
         [right, [split, 0, 1, 1]],
       ] as const) {
-        const layer = this.loaded.get(id);
-        const ids =
-          layer?.type === 'VectorLayer' || layer?.type === 'VectorTileLayer'
-            ? layer.groups.map((group) => group.id)
-            : [id];
-        for (const nativeId of ids) clips.set(nativeId, clip);
+        for (const nativeId of this.nativeLayerIds(id))
+          clips.set(nativeId, clip);
       }
     }
     this.map?.setLayerClips?.(clips);
@@ -1944,5 +2439,17 @@ export class AutarkAdapter implements IMapAdapter {
     }
     map.updateRenderInfo(this.locationLayer, { pointMarker });
   }
-  onFeatureStoresChanged() {}
+  onFeatureStoresChanged(): void {
+    this.drawing?.updateSnapTargets();
+    for (const id of this.order) {
+      const layer = this.model.getLayer(id);
+      const sourceId = layer?.parameters?.source;
+      if (
+        layer &&
+        sourceId &&
+        this.model.getSource(sourceId)?.type === 'FeatureStoreSource'
+      )
+        void this.replaceLayer(id, layer);
+    }
+  }
 }

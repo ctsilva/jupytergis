@@ -1,4 +1,12 @@
-import type { IDict, IJGISSource, IJupyterGISModel } from '@jupytergis/schema';
+import type {
+  IDict,
+  IFeatureStoreFeature,
+  IFeatureStoreGeometry,
+  IFeatureStoreSource,
+  IJGISSource,
+  IJupyterGISModel,
+} from '@jupytergis/schema';
+import { showErrorMessage } from '@jupyterlab/apputils';
 import * as autark from '@urban-toolkit/autk-map';
 import type { AutkMap } from '@urban-toolkit/autk-map';
 import type {
@@ -15,11 +23,13 @@ import type { IDrawToolAdapter } from '@/src/features/draw-tool/drawToolAdapter'
 import { applyDrawCustomAttributesToFeature } from '@/src/features/labels/drawCustomAttributes';
 
 import type { IMapAdapterOptions } from '../../mapAdapter';
+import { storeOverlay } from './featureStore';
 
 type Geometry = Point | LineString | Polygon;
 type DrawMode = Geometry['type'] | 'none' | 'delete';
 type Coordinate = [number, number];
 type FeatureRef = { feature: Feature; index: number };
+type BaselineRef = { id: string; storeId: string };
 interface NativeEditor {
   events: {
     on(
@@ -49,17 +59,38 @@ const isEditable = (
   geometry?.type === 'LineString' ||
   geometry?.type === 'Polygon';
 
+function storeProperties(
+  attributes: Record<string, unknown>,
+): IFeatureStoreFeature['props'] {
+  return Object.fromEntries(
+    Object.entries(attributes).filter(
+      (entry): entry is [string, string | boolean | number | null] =>
+        entry[1] === null ||
+        typeof entry[1] === 'string' ||
+        typeof entry[1] === 'boolean' ||
+        (typeof entry[1] === 'number' && Number.isFinite(entry[1])),
+    ),
+  );
+}
+
 export class AutarkDrawTool implements IDrawToolAdapter {
   currentDrawLayerId: string | undefined;
   currentDrawSourceId: string | undefined;
   private mode: DrawMode = 'none';
   private selected?: FeatureRef;
+  private selectedBaseline?: BaselineRef;
+  private contextFeature?: { position: number[]; feature: BaselineRef };
+  private modeRevision = 0;
 
   constructor(
     private readonly editor: NativeEditor,
     private readonly map: AutkMap,
     private readonly model: IJupyterGISModel,
     private readonly callbacks: IMapAdapterOptions['callbacks'],
+    private readonly pickBaseline: (
+      layerId: string,
+      position: number[],
+    ) => Promise<string | undefined>,
   ) {
     editor.events.on('draw', ({ geometry }) => this.add(geometry));
     editor.events.on('edit', ({ geometry }) => this.modify(geometry));
@@ -69,8 +100,10 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     const id = this.model.getLayer(layerId)?.parameters?.source;
     const source = id && this.model.getSource(id);
     const editable =
-      source?.type === 'GeoJSONSource' &&
-      source.parameters?.data?.type === 'FeatureCollection';
+      source?.type === 'FeatureStoreSource'
+        ? Boolean((source.parameters as IFeatureStoreSource)?.storeId)
+        : source?.type === 'GeoJSONSource' &&
+          source.parameters?.data?.type === 'FeatureCollection';
     const nextLayer = editable ? layerId : undefined;
     const nextSource = editable ? id : undefined;
     if (
@@ -121,30 +154,60 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     if (this.mode === 'delete') {
       const hit = this.hit(coordinate);
       if (hit) this.remove(hit);
+      else
+        void this.findBaseline(coordinate).then((feature) => {
+          if (feature) this.toggleStoreDelete(feature);
+        });
       return;
     }
     if (this.mode !== 'none') return;
     const hit = this.hit(coordinate);
     if (hit && isEditable(hit.feature.geometry)) {
+      this.modeRevision++;
+      this.selectedBaseline = undefined;
       this.selected = hit;
       this.editor.edit(hit.feature.geometry);
       this.updateSnapTargets();
     } else {
       this.setMode('none');
+      void this.findBaseline(coordinate).then((feature) => {
+        if (feature) this.selectedBaseline = feature;
+      });
     }
   }
 
   deleteAtCoordinate(coordinate: number[]): boolean {
-    const target = this.hit(this.geographic(coordinate));
-    return target ? this.remove(target) : false;
+    const position = this.geographic(coordinate);
+    const target = this.hit(position);
+    if (target) return this.remove(target);
+    const feature = this.contextBaseline(position);
+    return feature ? this.toggleStoreDelete(feature) : false;
   }
 
   deleteSelectedFeatures(): boolean {
-    return this.selected ? this.remove(this.selected) : false;
+    if (this.selected) return this.remove(this.selected);
+    return this.selectedBaseline
+      ? this.toggleStoreDelete(this.selectedBaseline)
+      : false;
   }
 
   hasFeatureAtCoordinate(coordinate: number[]): boolean {
-    return this.hit(this.geographic(coordinate)) !== undefined;
+    const position = this.geographic(coordinate);
+    return Boolean(this.hit(position) || this.contextBaseline(position));
+  }
+
+  prepareContextMenu(position: number[]): Promise<void> | undefined {
+    this.contextFeature = undefined;
+    if (!this.storeId() || this.hit(position)) return;
+    return this.findBaseline(position).then((feature) => {
+      if (feature) this.contextFeature = { position, feature };
+    });
+  }
+
+  resetBaselineSelection(): void {
+    this.modeRevision++;
+    this.selectedBaseline = undefined;
+    this.contextFeature = undefined;
   }
 
   getFeatureAtCoordinate(coordinate: number[]) {
@@ -164,6 +227,16 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     for (const [key, value] of Object.entries(attributes)) {
       if (value === undefined) delete properties[key];
       else properties[key] = value;
+    }
+    const storeId = this.storeId();
+    if (storeId) {
+      const existing = this.model.getFeatureStoreFeatures(storeId)[id];
+      if (!existing || existing.deleted) return false;
+      delete properties._id;
+      return this.saveStoreFeature(storeId, {
+        ...existing,
+        props: storeProperties(properties),
+      });
     }
     return this.save(
       features.map((feature, current) =>
@@ -194,6 +267,7 @@ export class AutarkDrawTool implements IDrawToolAdapter {
 
   private setMode(mode: DrawMode): void {
     this.selected = undefined;
+    this.resetBaselineSelection();
     this.mode = this.currentDrawSourceId ? mode : 'none';
     this.editor.setTool(this.mode === 'delete' ? 'none' : this.mode);
     this.callbacks?.onDrawGeometryLabelChange?.(
@@ -207,6 +281,15 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     | undefined {
     if (!this.currentDrawSourceId) return;
     const source = this.model.getSource(this.currentDrawSourceId);
+    if (source?.type === 'FeatureStoreSource') {
+      const storeId = (source.parameters as IFeatureStoreSource).storeId;
+      return {
+        source,
+        data: storeOverlay(
+          Object.values(this.model.getFeatureStoreFeatures(storeId)),
+        ),
+      };
+    }
     const data = source?.parameters?.data as FeatureCollection | undefined;
     if (
       source?.type === 'GeoJSONSource' &&
@@ -220,6 +303,7 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     const collection = this.collection();
     if (
       !collection ||
+      collection.source.type !== 'GeoJSONSource' ||
       !this.currentDrawSourceId ||
       !this.model.sharedModel.editable
     )
@@ -237,6 +321,33 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     const collection = this.collection();
     if (!collection || !this.currentDrawLayerId) return;
     const id = crypto.randomUUID();
+    const storeId = this.storeId();
+    const attributes = this.model.getDrawCustomAttributes(
+      this.currentDrawLayerId,
+    );
+    if (storeId) {
+      if (!this.model.sharedModel.editable) return;
+      const result = this.model.addFeatureStoreFeature({
+        storeId,
+        id,
+        geometry: geometry as IFeatureStoreGeometry,
+        props: storeProperties(
+          Object.fromEntries(attributes.map(({ key, value }) => [key, value])),
+        ),
+      });
+      if (!result.ok) {
+        const messages = {
+          compacting: 'Cannot add features while folding into the baseline.',
+          missingStore: 'The feature store overlay is missing.',
+          hardLimit:
+            'The overlay is full. Fold edits into the baseline before adding more.',
+        };
+        void showErrorMessage('Feature store', messages[result.reason]);
+      } else if (result.nearSoftLimit) {
+        console.warn('The feature store overlay is near its soft limit.');
+      }
+      return;
+    }
     const properties: Record<string, unknown> = {
       _id: id,
       _createdAt: new Date().toISOString(),
@@ -249,7 +360,7 @@ export class AutarkDrawTool implements IDrawToolAdapter {
           properties[key] = value;
         },
       },
-      this.model.getDrawCustomAttributes(this.currentDrawLayerId),
+      attributes,
     );
     this.save([
       ...collection.data.features,
@@ -283,6 +394,22 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     }
     const feature = { ...features[index], geometry };
     this.selected = { feature, index };
+    const storeId = this.storeId();
+    if (storeId) {
+      const existing =
+        this.model.getFeatureStoreFeatures(storeId)[String(feature.id)];
+      if (
+        !existing ||
+        existing.deleted ||
+        !this.saveStoreFeature(storeId, {
+          ...existing,
+          geometry: geometry as IFeatureStoreGeometry,
+        })
+      ) {
+        this.setMode('none');
+      }
+      return;
+    }
     this.save(
       features.map((item, current) => (current === index ? feature : item)),
     );
@@ -292,6 +419,13 @@ export class AutarkDrawTool implements IDrawToolAdapter {
     const features = this.collection()?.data.features;
     if (!features) return false;
     const index = this.findCurrent(features, target);
+    const storeId = this.storeId();
+    if (storeId && index >= 0) {
+      return this.toggleStoreDelete({
+        storeId,
+        id: String(features[index].id),
+      });
+    }
     if (
       index < 0 ||
       !this.save(features.filter((_, current) => current !== index))
@@ -299,6 +433,78 @@ export class AutarkDrawTool implements IDrawToolAdapter {
       return false;
     this.setMode(this.mode);
     return true;
+  }
+
+  private storeId(): string | undefined {
+    const source =
+      this.currentDrawSourceId &&
+      this.model.getSource(this.currentDrawSourceId);
+    return source && source.type === 'FeatureStoreSource'
+      ? (source.parameters as IFeatureStoreSource).storeId
+      : undefined;
+  }
+
+  private saveStoreFeature(
+    storeId: string,
+    feature: IFeatureStoreFeature,
+  ): boolean {
+    if (
+      !this.model.sharedModel.editable ||
+      this.model.getFeatureStore(storeId)?.meta.compacting
+    )
+      return false;
+    return this.model.setFeatureStoreFeature(storeId, {
+      ...feature,
+      updatedAt: new Date().toISOString(),
+      updatedBy: this.model.getClientId().toString(),
+    }).ok;
+  }
+
+  private toggleStoreDelete({ storeId, id }: BaselineRef): boolean {
+    if (storeId !== this.storeId() || !this.model.sharedModel.editable)
+      return false;
+    const store = this.model.getFeatureStore(storeId);
+    if (!store || store.meta.compacting) return false;
+    const entry = store.features[id];
+    if (entry?.deleted && entry.geometry) {
+      if (!this.saveStoreFeature(storeId, { ...entry, deleted: false }))
+        return false;
+    } else {
+      this.model.removeFeatureStoreFeature(storeId, id, {
+        tombstone: !entry?.deleted,
+      });
+    }
+    this.setMode(this.mode);
+    return true;
+  }
+
+  private contextBaseline(position: number[]): BaselineRef | undefined {
+    const cached = this.contextFeature;
+    if (
+      cached &&
+      cached.feature.storeId === this.storeId() &&
+      cached.position.every(
+        (component, index) => Math.abs(component - position[index]) < 1e-7,
+      )
+    )
+      return cached.feature;
+  }
+
+  private async findBaseline(
+    position: number[],
+  ): Promise<BaselineRef | undefined> {
+    const storeId = this.storeId();
+    const layerId = this.currentDrawLayerId;
+    const revision = this.modeRevision;
+    if (!storeId || !layerId) return;
+    try {
+      const id = await this.pickBaseline(layerId, position);
+      if (id && revision === this.modeRevision && this.storeId() === storeId)
+        return { id, storeId };
+    } catch (error) {
+      if (revision === this.modeRevision)
+        console.warn('Autark could not query a feature store tile.', error);
+    }
   }
 
   private geographic(coordinate: number[]): number[] {

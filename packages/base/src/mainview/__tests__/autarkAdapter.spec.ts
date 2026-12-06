@@ -7,6 +7,12 @@ jest.mock('@urban-toolkit/autk-map', () => ({
   AutkMap: jest.fn(),
   DEFAULT_POINT_MARKER_SIZE: [24, 24],
 }));
+jest.mock('@jupytergis/schema', () => ({}));
+jest.mock('@jupyterlab/apputils', () => ({}));
+jest.mock('@jupyterlab/services', () => ({}));
+jest.mock('@/src/features/layers/openeo/connection', () => ({}));
+jest.mock('../adapters/maplibre/cogColorFunction', () => ({}));
+jest.mock('../adapters/deckgl/grammarToDeckAccessors', () => ({}));
 jest.mock('geotiff', () => ({}));
 jest.mock('ol/extent', () => ({}));
 jest.mock('ol/format/GeoJSON', () => jest.fn());

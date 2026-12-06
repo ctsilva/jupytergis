@@ -29,6 +29,7 @@ export type AutarkVectorTileSource = {
   minZoom: number;
   maxZoom: number;
   headers?: HeadersInit;
+  credentials?: RequestCredentials;
 } & ({ archiveUrl: string } | { urlTemplate: string });
 
 export interface AutarkVectorTileOptions {
@@ -37,6 +38,7 @@ export interface AutarkVectorTileOptions {
   type: GeometryFamily;
   opacity?: number;
   property?: string;
+  featureIdProperty?: string;
   propertyCategories?: readonly (string | number | boolean | undefined)[];
   colorMap?: {
     explicitStops: {
