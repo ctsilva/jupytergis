@@ -236,7 +236,7 @@ type EmbeddedMap = AutkMap & {
     geometry: Geometry | null,
     options?: { sourceCrs?: string },
   ): void;
-  loadVectorTiles?(params: AutarkVectorTileOptions & { id: string }): void;
+  loadVectorTiles?(id: string, options: AutarkVectorTileOptions): void;
   loadHeatmap?(id: string, options: AutarkHeatmapOptions): void;
   queryVectorTileFeatures?(
     x: number,
@@ -1125,10 +1125,9 @@ export class AutarkAdapter implements IMapAdapter {
       for (const plan of plans) {
         const mapId = `${this.groupPrefix}-${crypto.randomUUID()}`;
         const opacityFactor = plan.renderInfo.opacity ?? 1;
-        map.loadVectorTiles({
+        map.loadVectorTiles(mapId, {
           ...plan.options,
           featureIdProperty,
-          id: mapId,
           opacity: opacity * opacityFactor,
         });
         groups.push({ id: mapId, opacityFactor });
