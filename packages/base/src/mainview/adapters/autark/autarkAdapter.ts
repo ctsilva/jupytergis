@@ -49,6 +49,7 @@ import {
   autarkProjectionCodes,
   hasAutarkImage,
   isAutarkVectorSource,
+  usesDeckGeoJson,
 } from './capabilities';
 import {
   AutarkPointClusterLayer,
@@ -1564,7 +1565,7 @@ export class AutarkAdapter implements IMapAdapter {
             : undefined,
         ]);
         if (this.pending.get(id) !== attempt) return;
-        if (layer.type === 'GeoJsonLayer')
+        if (usesDeckGeoJson(layer))
           this.replaceDeckGeoJson(map, id, sourceId, layer, collection);
         else
           this.replaceVectorLayer(map, id, sourceId, layer, collection, marker);
@@ -1908,7 +1909,7 @@ export class AutarkAdapter implements IMapAdapter {
           });
         }
         if (
-          layer.type === 'GeoJsonLayer' ||
+          usesDeckGeoJson(layer) ||
           loaded.groups.some((group) => group.cluster || group.heatmap)
         ) {
           for (const group of loaded.groups) {

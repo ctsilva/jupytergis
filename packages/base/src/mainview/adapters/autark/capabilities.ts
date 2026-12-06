@@ -2,6 +2,7 @@ import type {
   IFeatureStoreSource,
   IGeoPackageRasterSource,
   IImageSource,
+  IJGISLayer,
   IOpenEOTileSource,
   IRasterDemSource,
 } from '@jupytergis/schema';
@@ -49,6 +50,17 @@ export function isAutarkVectorSource(
     type === 'GeoParquetSource' ||
     type === 'PolygonSource' ||
     type === 'GeoPackageVectorSource'
+  );
+}
+
+/**
+ * GeoJSON layers and extruded polygon layers follow Deck.gl, which raises
+ * polygons by the elevation encoding and outlines them only with a wireframe.
+ */
+export function usesDeckGeoJson(layer: IJGISLayer): boolean {
+  return (
+    layer.type === 'GeoJsonLayer' ||
+    (layer.type === 'PolygonLayer' && Boolean(layer.parameters?.extruded))
   );
 }
 
@@ -117,9 +129,14 @@ export const autarkFeatures: IMapAdapterFeatures = {
   customProjections: 'getView' in AutkMap.prototype,
   projectionCodes: autarkProjectionCodes,
   unsupportedReason(layer, source) {
-    if (layer.type === 'GeoJsonLayer') {
-      if (source?.type !== 'GeoJSONSource')
-        return 'Autark requires a GeoJSON source for this layer.';
+    if (usesDeckGeoJson(layer)) {
+      if (
+        source?.type !==
+        (layer.type === 'GeoJsonLayer' ? 'GeoJSONSource' : 'PolygonSource')
+      )
+        return layer.type === 'GeoJsonLayer'
+          ? 'Autark requires a GeoJSON source for this layer.'
+          : 'Autark requires a polygon record source for a polygon layer.';
       if (
         layer.parameters?.extruded &&
         !(
@@ -127,7 +144,7 @@ export const autarkFeatures: IMapAdapterFeatures = {
           AutkMap.supportsBuildingFeatureStyle
         )
       )
-        return 'Extruded GeoJSON requires an Autark SDK with styled extrusions.';
+        return 'Extruded polygons require an Autark SDK with styled extrusions.';
       return;
     }
     if (source?.type === 'FeatureStoreSource') {
@@ -166,8 +183,6 @@ export const autarkFeatures: IMapAdapterFeatures = {
     }
     if (layer.type === 'PolygonLayer' && source?.type !== 'PolygonSource')
       return 'Autark requires a polygon record source for a polygon layer.';
-    if (layer.type === 'PolygonLayer' && layer.parameters?.extruded)
-      return 'Autark supports flat polygon record layers.';
     if (layer.type === 'VectorTileLayer')
       return unsupportedAutarkVectorTiles(layer, source);
     if (
