@@ -17,7 +17,8 @@ import type { Feature as GeoJSONFeature, Geometry } from 'geojson';
 import type { IDrawToolAdapter } from '@/src/features/draw-tool';
 
 import { ClientPointer } from './CollaboratorPointers';
-import { IMapAdapterFeatures } from './mapAdapterFeatures';
+import type { IMapAdapterFeatures } from './mapAdapterFeatures';
+import { mapAdapterRegistry } from './mapAdapterRegistry';
 
 /**
  * Renderer used when a document does not specify one.
@@ -73,6 +74,7 @@ export interface IMapAdapter {
   getZoom(): number;
   getViewportId(): string;
   getProjection(): IMapProjection;
+  readonly rebuildOnProjectionChange?: boolean;
   setProjection(code: string): IMapProjection | undefined;
   getPixelFromCoordinate(coordinate: number[]): [number, number];
 
@@ -170,6 +172,12 @@ export interface IMapAdapterOptions {
  * than the map engine's.
  */
 export interface IMapAdapterCallbacks {
+  /** Refreshes map controls when the renderer changes mode. */
+  onFeaturesChanged?: () => void;
+  onRendererUnavailable?: (
+    message: string,
+    view?: Pick<IJGISOptions, 'longitude' | 'latitude' | 'zoom' | 'bearing'>,
+  ) => void;
   onPostRender?: () => void;
   onScaleChange?: (scale: number) => void;
   onCursorChange?: (cursor: ICursorReadout | null) => void;
@@ -186,34 +194,17 @@ export interface IMapAdapterCallbacks {
   onLayerError?: (id: string, message: string) => void;
   onLayerLoaded?: (id: string) => void;
   onTileProgress?: (loaded: number, total: number) => void;
-  onSourceDataError?: (sourceId: string) => void;
+  onSourceDataError?: (sourceId: string, message?: string) => void;
   onSourceDataLoaded?: (sourceId: string) => void;
   onClientPointerPositionChanged?: () => void;
 }
 
-/**
- * Factory for creating map adapters.
- * - OpenLayers → OpenLayers implementation
- */
+/** Creates a registered renderer for a document. */
 export async function createMapAdapter(
   type: IMapAdapterType,
   model: IJupyterGISModel,
 ): Promise<IMapAdapter> {
-  switch (type) {
-    case 'openlayers': {
-      const { OpenLayersAdapter } =
-        await import('./adapters/openlayers/openlayersAdapter');
-      return new OpenLayersAdapter(model);
-    }
-
-    case 'maplibre': {
-      const { MapLibreAdapter } =
-        await import('./adapters/maplibre/maplibreAdapter');
-      return new MapLibreAdapter(model);
-    }
-
-    default: {
-      throw new Error(`Unknown map adapter type: ${JSON.stringify(type)}`);
-    }
-  }
+  const registration = mapAdapterRegistry.get(type);
+  if (!registration) throw new Error(`Map renderer "${type}" is unavailable.`);
+  return registration.create(model);
 }

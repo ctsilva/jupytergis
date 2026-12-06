@@ -2641,7 +2641,10 @@ export function addCommands(
       }
 
       const currentMode = context.model.currentMode;
-      Private.createDrawLayer(context.model);
+      Private.createDrawLayer(
+        context.model,
+        getMapFeatures(context.model)?.sources.FeatureStoreSource,
+      );
 
       if (currentMode !== 'drawing') {
         toggleDrawing(context.widget, context.model, commands);
@@ -2994,6 +2997,8 @@ namespace Private {
     tracker: JupyterGISTracker,
   ): string | undefined {
     const selectedLayer = getSingleSelectedLayer(tracker);
+    const source =
+      selectedLayer && model.getSource(selectedLayer.parameters?.source);
     const selected = model.localState?.selected?.value;
     const selectedLayerId =
       selected && Object.keys(selected).length === 1
@@ -3003,6 +3008,7 @@ namespace Private {
     if (
       selectedLayer &&
       selectedLayerId &&
+      (!source || getMapFeatures(model)?.sources[source.type] !== false) &&
       model.checkIfIsADrawVectorLayer(selectedLayer)
     ) {
       return selectedLayerId;
@@ -3014,10 +3020,13 @@ namespace Private {
   /**
    * Create an empty inline GeoJSON layer and select it for drawing.
    */
-  export function createDrawLayer(model: IJupyterGISModel): string {
+  export function createDrawLayer(
+    model: IJupyterGISModel,
+    allowFeatureStore = true,
+  ): string {
     const sourceId = UUID.uuid4();
     const layerId = UUID.uuid4();
-    const useFeatureStore = isFeatureStoreAvailable();
+    const useFeatureStore = allowFeatureStore && isFeatureStoreAvailable();
 
     let sourceModel: IJGISSource;
     //! TODO: This is a bad idea. Layer type should be user choice

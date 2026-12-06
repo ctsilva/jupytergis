@@ -574,13 +574,14 @@ function loadGeoPackageVectorFile(
   projection: string,
   cacheFilename: string,
 ): Promise<GpkgTable> {
-  if (geoPackageCache.has(cacheFilename)) {
-    return geoPackageCache.get(cacheFilename)!;
+  const cacheKey = JSON.stringify([cacheFilename, projection]);
+  if (geoPackageCache.has(cacheKey)) {
+    return geoPackageCache.get(cacheKey)!;
   }
 
   const loader = (async (): Promise<GpkgTable> => {
+    const url = await linearizeReprojectGpkg(fileBlob, projection);
     try {
-      const url = await linearizeReprojectGpkg(fileBlob, projection);
       const [tables, slds] = await loadGpkg(url, projection);
       const tableMap: GpkgTable = {};
       for (const name of Object.keys(tables)) {
@@ -590,12 +591,19 @@ function loadGeoPackageVectorFile(
         };
       }
       return tableMap;
-    } catch (e: any) {
-      void showErrorMessage('Failed to load GeoPackage file', e);
-      throw e;
+    } finally {
+      URL.revokeObjectURL(url);
     }
-  })();
-  geoPackageCache.set(cacheFilename, loader);
+  })().catch((error: unknown) => {
+    if (geoPackageCache.get(cacheKey) === loader)
+      geoPackageCache.delete(cacheKey);
+    void showErrorMessage(
+      'Failed to load GeoPackage file',
+      error instanceof Error ? error : String(error),
+    );
+    throw error;
+  });
+  geoPackageCache.set(cacheKey, loader);
   return loader;
 }
 
@@ -697,8 +705,10 @@ export const loadFile = async (fileInfo: {
   filepath: string;
   type: IJGISSource['type'];
   model: IJupyterGISModel;
+  /** Optional output projection for vector GeoPackage tables. */
+  vectorProjection?: string;
 }) => {
-  const { filepath, type, model } = fileInfo;
+  const { filepath, type, model, vectorProjection } = fileInfo;
 
   if (!filepath) {
     return;
@@ -775,7 +785,8 @@ export const loadFile = async (fileInfo: {
       }
 
       case 'GeoPackageVectorSource': {
-        const projection = model.sharedModel.options.projection;
+        const projection =
+          vectorProjection ?? model.sharedModel.options.projection;
         if (!projection) {
           throw new Error(`Projection is not specified for ${filepath}`);
         }
@@ -919,12 +930,17 @@ export const loadFile = async (fileInfo: {
       }
 
       case 'GeoPackageVectorSource': {
-        const projection = model.sharedModel.options.projection;
+        const projection =
+          vectorProjection ?? model.sharedModel.options.projection;
         if (!projection) {
           throw new Error(`Projection is not specified for ${filepath}`);
         }
         const blob = await base64ToBlob(file.content, getMimeType(filepath));
-        return loadGeoPackageVectorFile(blob, projection, filepath + 'Vector');
+        return loadGeoPackageVectorFile(
+          blob,
+          projection,
+          absolutePath + 'Vector',
+        );
       }
 
       case 'GeoPackageRasterSource': {

@@ -63,7 +63,10 @@ import { FeatureLike } from 'ol/Feature';
 import { toLonLat, transformExtent } from 'ol/proj';
 import proj4 from 'proj4';
 
-import { IDrawToolAdapter } from '@/src/features/draw-tool';
+import {
+  type IDrawToolAdapter,
+  NOOP_DRAW_TOOL,
+} from '@/src/features/draw-tool';
 import { openEOTileServiceUrl } from '@/src/features/layers/openeo/connection';
 import {
   grammarToMapLibreLayers,
@@ -82,7 +85,7 @@ import {
   VIEWPORT_SYNC_INTERVAL,
 } from '../../mapAdapter';
 import {
-  MAP_ADAPTER_FEATURES,
+  MAPLIBRE_FEATURES,
   getUnsupportedReason,
 } from '../../mapAdapterFeatures';
 import { isValidExtent } from '../../utils/olLayerZoomExtent';
@@ -113,32 +116,6 @@ const registerProtocol = (): void => {
   addProtocol('cog', cogProtocol);
   addProtocol('openeo', openEOProtocol);
   cogProtocolRegistred = true;
-};
-
-const noop = () => {
-  // Drawing is not supported by the MapLibre adapter yet.
-};
-
-const NOOP_DRAW_TOOL: IDrawToolAdapter = {
-  get currentDrawLayerId() {
-    return undefined;
-  },
-
-  get currentDrawSourceId() {
-    return undefined;
-  },
-
-  handleGeometryTypeChange: noop,
-  enterLayer: noop,
-  leaveDrawMode: noop,
-  deleteAtCoordinate: () => false,
-  deleteSelectedFeatures: () => false,
-  toggleDeleteMode: noop,
-  getFeatureAtCoordinate: () => undefined,
-  updateFeatureAttributes: () => false,
-  hasFeatureAtCoordinate: () => false,
-  setDrawLayerId: noop,
-  handleViewProjectionChanged: noop,
 };
 
 const IDENTIFY_HIT_TOLERANCE = 5;
@@ -2720,7 +2697,7 @@ export class MapLibreAdapter implements IMapAdapter {
   };
 
   get supportedFeatures() {
-    return MAP_ADAPTER_FEATURES.maplibre;
+    return MAPLIBRE_FEATURES;
   }
   private _notImplemented(name: string, ...args: unknown[]): void {
     if (this._warnedOnce.has(name)) {

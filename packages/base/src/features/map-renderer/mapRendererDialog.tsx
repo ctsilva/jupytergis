@@ -4,28 +4,40 @@ import * as React from 'react';
 
 import { DEFAULT_MAP_ADAPTER } from '@/src/mainview/mapAdapter';
 import {
-  MAP_ADAPTER_FEATURES,
   getLayersUnsupportedBy,
   getSupportTable,
 } from '@/src/mainview/mapAdapterFeatures';
-
-const RENDERERS = Object.keys(MAP_ADAPTER_FEATURES) as IMapAdapterType[];
+import {
+  convertRendererZoom,
+  mapAdapterRegistry,
+} from '@/src/mainview/mapAdapterRegistry';
 
 interface IMapRendererProps {
   model: IJupyterGISModel;
   current: IMapAdapterType;
   selected: IMapAdapterType;
   onSelect: (type: IMapAdapterType) => void;
+  capabilitiesRevision: number;
 }
 
 function MapRendererDialog(props: IMapRendererProps): JSX.Element {
-  const { model, current, selected, onSelect } = props;
-  const table = React.useMemo(() => getSupportTable(), []);
-  const skipped = React.useMemo(
-    () => getLayersUnsupportedBy(model, selected),
-    [model, selected],
+  const { model, current, selected, onSelect, capabilitiesRevision } = props;
+  const renderers = React.useMemo(
+    () => [...mapAdapterRegistry.entries()],
+    [capabilitiesRevision],
   );
-  const name = (type: IMapAdapterType) => `${MAP_ADAPTER_FEATURES[type].name}`;
+  const selectedFeatures = mapAdapterRegistry.get(selected)?.features;
+  const table = React.useMemo(
+    () =>
+      getSupportTable(
+        renderers.map(([id, registration]) => [id, registration.features]),
+      ),
+    [renderers],
+  );
+  const skipped = React.useMemo(
+    () => getLayersUnsupportedBy(model, selectedFeatures),
+    [model, selectedFeatures],
+  );
 
   return (
     <div
@@ -40,7 +52,8 @@ function MapRendererDialog(props: IMapRendererProps): JSX.Element {
         aria-label="Map renderer"
         style={{ marginBottom: 12 }}
       >
-        {RENDERERS.map((type) => (
+        {!mapAdapterRegistry.get(current) && <p>{current} (unavailable)</p>}
+        {renderers.map(([type, { features }]) => (
           <label
             key={type}
             style={{ display: 'block', margin: '4px 0' }}
@@ -51,28 +64,34 @@ function MapRendererDialog(props: IMapRendererProps): JSX.Element {
               checked={selected === type}
               onChange={() => onSelect(type)}
             />{' '}
-            {name(type)}
+            {features.name}
             {type === current ? ' (current)' : ''}
           </label>
         ))}
       </div>
 
       {selected !== current && skipped.length > 0 && (
-        <p style={{ color: 'var(--jp-warn-color1)' }}>
-          Switching to {name(selected)} will skip {skipped.length} layer
-          {skipped.length > 1 ? 's' : ''}:{' '}
-          {skipped.map((s) => s.name).join(', ')}.
-        </p>
+        <div style={{ color: 'var(--jp-warn-color1)' }}>
+          Switching to {selectedFeatures?.name} will skip {skipped.length} layer
+          {skipped.length > 1 ? 's' : ''}.
+          <ul>
+            {skipped.map((entry) => (
+              <li key={entry.id}>
+                {entry.name} — {entry.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
         <thead>
           <tr>
             <th style={{ textAlign: 'left' }}>Feature</th>
-            {RENDERERS.map((type) => (
+            {renderers.map(([type, { features, experimental }]) => (
               <th key={type}>
-                {name(type)}
-                {type === 'openlayers' ? ' ' : ' (experimental)'}
+                {features.name}
+                {experimental ? ' (experimental)' : ''}
               </th>
             ))}
           </tr>
@@ -81,7 +100,7 @@ function MapRendererDialog(props: IMapRendererProps): JSX.Element {
           <tbody key={group.title}>
             <tr>
               <th
-                colSpan={RENDERERS.length + 1}
+                colSpan={renderers.length + 1}
                 style={{ textAlign: 'left', paddingTop: 24, paddingBottom: 8 }}
               >
                 {group.title}
@@ -90,7 +109,7 @@ function MapRendererDialog(props: IMapRendererProps): JSX.Element {
             {group.rows.map((r) => (
               <tr key={r.label}>
                 <td>{r.label}</td>
-                {RENDERERS.map((type) => {
+                {renderers.map(([type]) => {
                   const supported = r.support[type];
 
                   return (
@@ -131,6 +150,7 @@ class MapRendererBody
   private _model: IJupyterGISModel;
   private _current: IMapAdapterType;
   private _selected: IMapAdapterType;
+  private _capabilitiesRevision = 0;
 
   constructor(model: IJupyterGISModel, current: IMapAdapterType) {
     super();
@@ -149,9 +169,21 @@ class MapRendererBody
         model={this._model}
         current={this._current}
         selected={this._selected}
+        capabilitiesRevision={this._capabilitiesRevision}
         onSelect={(type) => {
           this._selected = type;
           this.update();
+          void mapAdapterRegistry
+            .get(type)
+            ?.prepareFeatures?.()
+            .then(
+              () => {
+                if (this.isDisposed) return;
+                this._capabilitiesRevision++;
+                this.update();
+              },
+              () => undefined,
+            );
         }}
       />
     );
@@ -173,9 +205,14 @@ export async function showMapRendererDialog(
     return;
   }
 
+  const options = model.getOptions();
   model.setOptions({
-    ...model.getOptions(),
+    ...options,
     mapAdapter: result.value,
-    pitch: 0,
+    zoom: convertRendererZoom(options.zoom ?? 1, current, result.value),
+    pitch:
+      current === 'openlayers' || result.value === 'openlayers'
+        ? 0
+        : (options.pitch ?? 0),
   });
 }

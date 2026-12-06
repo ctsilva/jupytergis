@@ -101,21 +101,22 @@ QGIS_UNSUPPORTED_TYPES = {
 
 MapAdapterName = Literal["openlayers", "maplibre"]
 
-MAP_ADAPTERS: tuple[str, ...] = ("openlayers", "maplibre")
-
 
 def _validate_map_adapter(map_adapter: str | None) -> MapAdapterName | None:
-    """Return the adapter name as a plain string, or raise on unknown values."""
+    """Return the saved renderer id as a plain string."""
     if map_adapter is None:
         return None
-    # Accept the generated schema enum too, if one exists.
     value = getattr(map_adapter, "value", map_adapter)
-    if value not in MAP_ADAPTERS:
+    if value not in ("openlayers", "maplibre"):
         raise ValueError(
             f"Unknown map adapter {map_adapter!r}. "
-            f"Expected one of: {', '.join(MAP_ADAPTERS)}.",
+            "Choose 'openlayers' or 'maplibre'."
         )
     return cast("MapAdapterName", value)
+
+
+def _renderer_zoom(zoom: float, previous: str, next_adapter: str) -> float:
+    return zoom + int(previous == "maplibre") - int(next_adapter == "maplibre")
 
 
 def reversed_tree(root):
@@ -289,9 +290,9 @@ class GISDocument(CommWidget):
 
     :param path: the path to the file that you would like to open. If not provided, a new ephemeral widget will be created.
 
-    :param map_adapter: the map renderer used to display this document,
-        ``"openlayers"`` or ``"maplibre"``. When omitted, the front end's default is used
-        (or the value already saved in the file).
+    :param map_adapter: a built-in renderer id, such as ``"openlayers"``
+        or ``"maplibre"``. When omitted, the front end uses the
+        value saved in the file or its default renderer.
 
     Collaborative client state from the front end is mirrored into :mod:`ypywidgets`
     ``Awareness`` on the kernel. Subscribe with ``on_awareness_change(callback)``
@@ -398,22 +399,29 @@ class GISDocument(CommWidget):
 
             self._options.unobserve(self._options_subscription)
 
-            if latitude is not None:
-                self._options["latitude"] = latitude
-            if longitude is not None:
-                self._options["longitude"] = longitude
-            if extent is not None:
-                self._options["extent"] = extent
-            if zoom is not None:
-                self._options["zoom"] = zoom
-            if bearing is not None:
-                self._options["bearing"] = bearing
-            if pitch is not None:
-                self._options["pitch"] = pitch
-            if projection is not None:
-                self._options["projection"] = projection
-            if map_adapter is not None:
-                self._options["mapAdapter"] = map_adapter
+            with self.ydoc.transaction():
+                if latitude is not None:
+                    self._options["latitude"] = latitude
+                if longitude is not None:
+                    self._options["longitude"] = longitude
+                if extent is not None:
+                    self._options["extent"] = extent
+                if zoom is not None:
+                    self._options["zoom"] = zoom
+                if bearing is not None:
+                    self._options["bearing"] = bearing
+                if pitch is not None:
+                    self._options["pitch"] = pitch
+                if projection is not None:
+                    self._options["projection"] = projection
+                if map_adapter is not None:
+                    saved_zoom = self._options.get("zoom")
+                    if zoom is None and isinstance(saved_zoom, (int, float)):
+                        previous_adapter = self._options.get("mapAdapter", "openlayers")
+                        self._options["zoom"] = _renderer_zoom(
+                            saved_zoom, previous_adapter, map_adapter
+                        )
+                    self._options["mapAdapter"] = map_adapter
 
         self._handle_doc_ready = types.MethodType(handle_doc_ready, self)
 
@@ -510,19 +518,26 @@ class GISDocument(CommWidget):
         ``None`` means the front end's default renderer is used.
         """
         value = self._options.get("mapAdapter")
-        if value in MAP_ADAPTERS:
-            return cast("MapAdapterName", value)
+        if isinstance(value, str) and value.strip():
+            return value
         return None
 
     @map_adapter.setter
     def map_adapter(self, value: MapAdapterName | None) -> None:
         self._assert_is_ready()
         value = _validate_map_adapter(value)
-        if value is None:
-            if "mapAdapter" in self._options:
-                del self._options["mapAdapter"]
-        else:
-            self._options["mapAdapter"] = value
+        with self.ydoc.transaction():
+            previous = self._options.get("mapAdapter", "openlayers")
+            zoom = self._options.get("zoom")
+            if isinstance(zoom, (int, float)):
+                next_zoom = _renderer_zoom(zoom, previous, value or "openlayers")
+                if next_zoom != zoom:
+                    self._options["zoom"] = next_zoom
+            if value is None:
+                if "mapAdapter" in self._options:
+                    del self._options["mapAdapter"]
+            else:
+                self._options["mapAdapter"] = value
 
     @property
     def story(self) -> JGISStory | None:

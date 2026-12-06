@@ -23,11 +23,13 @@ import {
 
 interface IProjectionComboboxProps {
   code: string | undefined;
+  supportedCodes?: readonly string[];
   onProjectionChange?: (code: string) => void;
 }
 
 export function ProjectionCombobox({
   code,
+  supportedCodes,
   onProjectionChange,
 }: IProjectionComboboxProps): JSX.Element {
   const virtualizerRef = useRef<ComboboxVirtualizer | null>(null);
@@ -38,7 +40,13 @@ export function ProjectionCombobox({
   return (
     <Combobox
       virtualized
-      items={PROJECTION_OPTIONS}
+      items={
+        supportedCodes
+          ? PROJECTION_OPTIONS.filter((option) =>
+              supportedCodes.includes(option.code),
+            )
+          : PROJECTION_OPTIONS
+      }
       value={selected}
       filter={projectionMatches}
       itemToStringLabel={(option: IProjectionOption) => option.code}

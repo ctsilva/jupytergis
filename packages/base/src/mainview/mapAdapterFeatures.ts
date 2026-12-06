@@ -4,11 +4,14 @@ import type {
   IJupyterGISModel,
   LayerType,
   SourceType,
-  IMapAdapterType,
   IVectorTileSource,
 } from '@jupytergis/schema';
 
 export interface IMapAdapterFeatures {
+  readonly unsupportedReason?: (
+    layer: IJGISLayer,
+    source?: IJGISSource,
+  ) => string | undefined;
   readonly name: string;
   readonly sources: Readonly<Record<SourceType, boolean>>;
   readonly layers: Readonly<Record<LayerType, boolean>>;
@@ -20,10 +23,11 @@ export interface IMapAdapterFeatures {
   readonly clusterSymbology: boolean;
   readonly zoomRangeSymbology: boolean;
   readonly customProjections: boolean;
+  readonly projectionCodes?: readonly string[];
   readonly requiresVectorTileSourceLayer: boolean;
 }
 
-const MAPLIBRE_FEATURES: IMapAdapterFeatures = {
+export const MAPLIBRE_FEATURES: IMapAdapterFeatures = {
   name: 'MapLibre',
   sources: {
     RasterSource: true,
@@ -69,7 +73,7 @@ const MAPLIBRE_FEATURES: IMapAdapterFeatures = {
   requiresVectorTileSourceLayer: true,
 };
 
-const OPENLAYERS_FEATURES: IMapAdapterFeatures = {
+export const OPENLAYERS_FEATURES: IMapAdapterFeatures = {
   name: 'OpenLayers',
   sources: {
     RasterSource: true,
@@ -115,13 +119,6 @@ const OPENLAYERS_FEATURES: IMapAdapterFeatures = {
   requiresVectorTileSourceLayer: false,
 };
 
-export const MAP_ADAPTER_FEATURES: Readonly<
-  Record<IMapAdapterType, IMapAdapterFeatures>
-> = {
-  maplibre: MAPLIBRE_FEATURES,
-  openlayers: OPENLAYERS_FEATURES,
-};
-
 /**
  * Get the unsupported reason for a layer or source.
  */
@@ -147,7 +144,7 @@ export function getUnsupportedReason(
     return `${features.name} needs a source layer name to draw vector tiles. Set "Source layer" on the vector tile source.`;
   }
 
-  return undefined;
+  return features.unsupportedReason?.(layer, source);
 }
 
 interface ILayerEntry {
@@ -228,7 +225,7 @@ const SYMBOLOGY_LABELS: Record<SymbologyKey, string> = {
 
 export interface ISupportRow {
   label: string;
-  support: Record<IMapAdapterType, boolean>;
+  support: Record<string, boolean>;
 }
 
 export interface ISupportGroup {
@@ -236,18 +233,18 @@ export interface ISupportGroup {
   rows: ISupportRow[];
 }
 
-/** Rows for the "compare renderers" table, built from MAP_ADAPTER_FEATURES. */
-export function getSupportTable(): ISupportGroup[] {
-  const types = Object.keys(MAP_ADAPTER_FEATURES) as IMapAdapterType[];
-
+/** Rows for the "compare renderers" table. */
+export function getSupportTable(
+  features: ReadonlyArray<readonly [string, IMapAdapterFeatures]>,
+): ISupportGroup[] {
   const row = (
     label: string,
     pick: (features: IMapAdapterFeatures) => boolean,
   ): ISupportRow => ({
     label,
     support: Object.fromEntries(
-      types.map((type) => [type, pick(MAP_ADAPTER_FEATURES[type])]),
-    ) as Record<IMapAdapterType, boolean>,
+      features.map(([type, capabilities]) => [type, pick(capabilities)]),
+    ),
   });
 
   return [
@@ -278,10 +275,10 @@ export function getSupportTable(): ISupportGroup[] {
 /** Layers in the document that `target` would not be able to render. */
 export function getLayersUnsupportedBy(
   model: IJupyterGISModel,
-  target: IMapAdapterType,
+  features: IMapAdapterFeatures | undefined,
 ): Array<{ id: string; name: string; reason: string }> {
-  const features = MAP_ADAPTER_FEATURES[target];
   const skipped: Array<{ id: string; name: string; reason: string }> = [];
+  if (!features) return skipped;
 
   for (const [id, layer] of Object.entries(model.getLayers())) {
     const sourceId = (layer.parameters as { source?: string } | undefined)

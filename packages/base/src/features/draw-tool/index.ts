@@ -1,1 +1,1 @@
-export type { IDrawToolAdapter } from './drawToolAdapter';
+export { type IDrawToolAdapter, NOOP_DRAW_TOOL } from './drawToolAdapter';

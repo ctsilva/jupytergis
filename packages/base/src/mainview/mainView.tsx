@@ -79,10 +79,16 @@ import {
   ICursorDisplay,
   ICursorReadout,
   IMapAdapter,
+  IMapAdapterCallbacks,
+  IMapAdapterOptions,
   IMapLayerComparison,
   DEFAULT_MAP_ADAPTER,
   VIEWPORT_SYNC_INTERVAL,
 } from './mapAdapter';
+import {
+  mapAdapterRegistry,
+  normalizeSharedRendererZoom,
+} from './mapAdapterRegistry';
 import { setMapFeatures } from './mapFeaturesRegistry';
 import TemporalSlider from './TemporalSlider';
 
@@ -440,6 +446,10 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     this._mapAdapter?.unregisterMap();
 
     this._model.modeChanged.disconnect(this._handleModeChanged, this);
+    this._buildingMap?.adapter?.destroy();
+    this._buildingMap?.target.remove();
+    this._buildingMap?.controls?.remove();
+    this._buildingMap = undefined;
     this._mapAdapter?.stopLocationIndicator();
     if (this._mapAdapter) {
       this._mapAdapter.destroy();
@@ -455,35 +465,58 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     zoom: number,
     projection = DEFAULT_PROJECTION,
     mapAdapterType: IMapAdapterType = DEFAULT_MAP_ADAPTER,
+    localFallback?: {
+      message: string;
+      view?: Pick<IJGISOptions, 'longitude' | 'latitude' | 'zoom' | 'bearing'>;
+    },
   ): Promise<void> {
-    const layers = this._model.getLayers();
-
-    this._initialLayersCount = Object.values(layers).filter(
-      (layer) => layer.type !== 'StorySegmentLayer',
-    ).length;
-
-    if (!this.divRef.current) {
+    const target = this.divRef.current;
+    if (!target) {
       return;
     }
 
-    this._mapAdapter = await createMapAdapter(mapAdapterType, this._model);
-    this._mapAdapterType = mapAdapterType;
-    setMapFeatures(this._model, this._mapAdapter.supportedFeatures);
+    const mapTarget = document.createElement('div');
+    mapTarget.id = `${this._mainViewModel.id}-map-${++this._mapMountNumber}`;
+    mapTarget.style.cssText =
+      'position: absolute; inset: 0; visibility: hidden';
+    target.appendChild(mapTarget);
+    const controls = this.controlsToolbarRef.current
+      ? document.createElement('div')
+      : undefined;
+    if (controls) {
+      controls.style.cssText = 'display: contents; visibility: hidden';
+      this.controlsToolbarRef.current?.appendChild(controls);
+    }
+    const build: NonNullable<MainView['_buildingMap']> = {
+      target: mapTarget,
+      controls,
+    };
+    this._buildingMap = build;
 
     const { bearing = 0, pitch = 0 } = this._model.getOptions();
+    const view = localFallback?.view;
+    let pendingLayers = 0;
 
-    await this._mapAdapter.initialize(this.divRef.current, {
+    const initOptions: IMapAdapterOptions = {
       projection,
-      lonLat: [center[0], center[1]],
-      zoom,
-      rotation: bearing,
-      pitch,
-      controlsTarget: this.controlsToolbarRef.current || undefined,
+      lonLat: [view?.longitude ?? center[0], view?.latitude ?? center[1]],
+      zoom: localFallback
+        ? (view?.zoom ?? zoom) +
+          (mapAdapterRegistry.get(mapAdapterType)?.zoomOffset ?? 0)
+        : zoom,
+      rotation: view?.bearing ?? bearing,
+      pitch: localFallback ? 0 : pitch,
+      controlsTarget: controls,
       zoomButtonsEnabled: this._model.jgisSettings.zoomButtonsEnabled,
       isSpectaMode: this._model.isSpectaMode(),
       mainViewId: this._mainViewModel.id,
       loggerRegistry: this._loggerRegistry,
       callbacks: {
+        onFeaturesChanged: () => {
+          if (!this._mapAdapter) return;
+          setMapFeatures(this._model, this._mapAdapter.supportedFeatures);
+          this._syncComparison();
+        },
         onPostRender: () => {
           if (this.state.annotations) {
             this._updateAnnotation();
@@ -520,6 +553,7 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
             drawGeometryLabel: label,
           })),
         onAllLayersSettled: () => {
+          pendingLayers = 0;
           this.setState((old) => ({ ...old, loadingLayer: false }));
         },
         onLayerInserted: (layerCount) => {
@@ -531,11 +565,11 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
           }
         },
         onLayerAddStarted: () => {
-          this.setState((old) => ({ ...old, loadingLayer: true }));
-          this.setState((old) => ({ ...old, loadingLayer: true }));
+          if (pendingLayers++ === 0) this.setState({ loadingLayer: true });
         },
         onLayerAddSettled: () => {
-          this.setState((old) => ({ ...old, loadingLayer: false }));
+          pendingLayers = Math.max(0, pendingLayers - 1);
+          if (pendingLayers === 0) this.setState({ loadingLayer: false });
         },
         onTileProgress: (loaded, total) => {
           this.setState((old) => ({ ...old, tileProgress: { loaded, total } }));
@@ -560,14 +594,14 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
         onLayerLoaded: (id) => {
           clearLayerError(this._model, id);
         },
-        onSourceDataError: (sourceId) => {
+        onSourceDataError: (sourceId, message) => {
           this._model.sharedModel
             .getLayersBySource(sourceId)
             .forEach((id) =>
               setLayerError(
                 this._model,
                 id,
-                "Could not load this layer's data.",
+                message ?? "Could not load this layer's data.",
                 'warning',
               ),
             );
@@ -589,27 +623,154 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
           this.setState({ clientPointers });
         },
       },
-    });
+    };
 
-    if (JupyterGISModel.getOrderedLayerIds(this._model).length !== 0) {
-      await this._mapAdapter.updateLayers(
-        JupyterGISModel.getOrderedLayerIds(this._model),
-      );
-      const options = this._model.getOptions();
-      void this.updateOptions(options);
+    const stillBuilding = () =>
+      this.divRef.current === target && this._buildingMap === build;
+    const deferredCallbacks = new WeakMap<
+      IMapAdapter,
+      Map<string, () => void>
+    >();
+    const initialize = async (type: IMapAdapterType) => {
+      const requested = await createMapAdapter(type, this._model);
+      if (!stillBuilding()) {
+        requested.destroy();
+        return undefined;
+      }
+      build.adapter = requested;
+      const deferred = new Map<string, () => void>();
+      deferredCallbacks.set(requested, deferred);
+      let startupFailure: string | undefined;
+      const callbacks = Object.fromEntries(
+        Object.entries(initOptions.callbacks ?? {}).map(([name, callback]) => [
+          name,
+          (...args: unknown[]) => {
+            const publish = () =>
+              (callback as (...args: unknown[]) => void)(...args);
+            if (this._mapAdapter === requested) {
+              publish();
+            } else if (stillBuilding() && build.adapter === requested) {
+              deferred.set(name, publish);
+            }
+          },
+        ]),
+      ) as IMapAdapterCallbacks;
+      callbacks.onRendererUnavailable = (message, liveView) => {
+        if (stillBuilding() && build.adapter === requested) {
+          startupFailure = message;
+          return;
+        }
+        if (
+          this._mapAdapter === requested &&
+          this._mapAdapterType === mapAdapterType
+        ) {
+          void this._remountMap(mapAdapterType, { message, view: liveView });
+        }
+      };
+      await requested.initialize(mapTarget, { ...initOptions, callbacks });
+      if (startupFailure !== undefined) throw new Error(startupFailure);
+      return requested;
+    };
+
+    let adapter: IMapAdapter | undefined;
+    let usingFallback = Boolean(localFallback);
+    try {
+      if (localFallback) {
+        this._log(
+          'warning',
+          `Using OpenLayers for this view. ${localFallback.message}`,
+        );
+      }
+      try {
+        adapter = await initialize(
+          localFallback ? DEFAULT_MAP_ADAPTER : mapAdapterType,
+        );
+      } catch (error) {
+        if (!stillBuilding()) return;
+        if (mapAdapterType === DEFAULT_MAP_ADAPTER || localFallback)
+          throw error;
+        build.adapter?.destroy();
+        build.adapter = undefined;
+        this._log(
+          'warning',
+          `Could not initialize ${mapAdapterType}. Using OpenLayers for this view. ${String(error)}`,
+        );
+        usingFallback = true;
+        initOptions.zoom =
+          (initOptions.zoom ?? 1) +
+          (mapAdapterRegistry.get(mapAdapterType)?.zoomOffset ?? 0);
+        initOptions.pitch = 0;
+        adapter = await initialize(DEFAULT_MAP_ADAPTER);
+      }
+      if (!stillBuilding() || !adapter) return;
+
+      // The previous renderer remains usable until the replacement has initialized.
+      const previous = this._mapAdapter;
+      this._mapAdapter = adapter;
+      this._mapAdapterType = mapAdapterType;
+      if (usingFallback) this._isPositionInitialized = true;
+      this._buildingMap = undefined;
+      previous?.unregisterMap();
+      previous?.stopLocationIndicator();
+      previous?.destroy();
+      this._mapMount?.target.remove();
+      this._mapMount?.controls?.remove();
+      this._mapMount = build;
+      mapTarget.style.visibility = '';
+      if (controls) controls.style.visibility = '';
+      setMapFeatures(this._model, adapter.supportedFeatures);
+      clearLayerErrors(this._model);
+      this._initialLayersCount = Object.values(this._model.getLayers()).filter(
+        (layer) => layer.type !== 'StorySegmentLayer',
+      ).length;
+      this.setState({
+        loadingLayer: false,
+        initialLayersReady: this._initialLayersCount === 0,
+        loadingErrors: [],
+        clientPointers: {},
+        comparison: null,
+        tileProgress: { loaded: 0, total: 0 },
+      });
+      const deferred = deferredCallbacks.get(adapter);
+      deferred?.forEach((publish) => publish());
+      deferred?.clear();
+      if (JupyterGISModel.getOrderedLayerIds(this._model).length !== 0) {
+        await adapter.updateLayers(
+          JupyterGISModel.getOrderedLayerIds(this._model),
+        );
+        if (this._mapAdapter !== adapter || this.divRef.current !== target)
+          return;
+        if (!usingFallback) void this.updateOptions(this._model.getOptions());
+      }
+      const viewProjection = adapter.getProjection();
+      this.setState((old) => ({
+        ...old,
+        loading: false,
+        viewProjection,
+        cursorDisplay: toCursorDisplay(
+          this._cursorReadout,
+          old.cursorCoordMode,
+          viewProjection.code,
+        ),
+      }));
+    } catch (error) {
+      if (
+        this.divRef.current !== target ||
+        (!stillBuilding() && this._mapMount !== build)
+      )
+        return;
+      if (!this._mapAdapter) throw error;
+      this._mapAdapterType = mapAdapterType;
+      this._log('error', `Could not switch map renderer. ${String(error)}`);
+      this.setState({ loading: false });
+    } finally {
+      if (this._mapMount !== build && this._buildingMap === build) {
+        this._buildingMap = undefined;
+        build.adapter?.destroy();
+        mapTarget.remove();
+        controls?.remove();
+      }
     }
-
-    const viewProjection = this._mapAdapter.getProjection();
-    this.setState((old) => ({
-      ...old,
-      loading: false,
-      viewProjection: viewProjection,
-      cursorDisplay: toCursorDisplay(
-        this._cursorReadout,
-        old.cursorCoordMode,
-        viewProjection.code,
-      ),
-    }));
   }
 
   addContextMenu = (): void => {
@@ -904,7 +1065,11 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     layer: IJGISLayer,
     selectedLayerId: string,
   ): { disableEditing: boolean; shouldRebind: boolean } {
-    const isDrawVectorLayer = this._model.checkIfIsADrawVectorLayer(layer);
+    const source = this._model.getSource(layer.parameters?.source);
+    const isDrawVectorLayer =
+      this._model.checkIfIsADrawVectorLayer(layer) &&
+      (!source ||
+        this._mapAdapter?.supportedFeatures.sources[source.type] !== false);
     if (!isDrawVectorLayer) {
       return { disableEditing: true, shouldRebind: false };
     }
@@ -1080,14 +1245,26 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     });
   };
 
-  private _onSharedOptionsChanged = (): void => {
+  private _onSharedOptionsChanged = (
+    _sender?: unknown,
+    changes?: MapChange,
+  ): void => {
     if (!this._mapAdapter) {
       return;
     }
 
-    const requestedType =
-      this._model.getOptions().mapAdapter ?? DEFAULT_MAP_ADAPTER;
+    const options = this._model.getOptions();
+    const requestedType = options.mapAdapter ?? DEFAULT_MAP_ADAPTER;
     if (requestedType !== this._mapAdapterType) {
+      normalizeSharedRendererZoom(this._model, changes);
+      void this._remountMap(requestedType);
+      return;
+    }
+    if (
+      this._mapAdapter.rebuildOnProjectionChange &&
+      (options.projection ?? DEFAULT_PROJECTION) !==
+        this._mapAdapter.getProjection().code
+    ) {
       void this._remountMap(requestedType);
       return;
     }
@@ -1110,37 +1287,25 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     return this._mapAdapter;
   }
 
-  private async _remountMap(type: IMapAdapterType): Promise<void> {
-    if (this._isRemounting) {
+  private async _remountMap(
+    type: IMapAdapterType,
+    localFallback?: {
+      message: string;
+      view?: Pick<IJGISOptions, 'longitude' | 'latitude' | 'zoom' | 'bearing'>;
+    },
+  ): Promise<void> {
+    // Device loss can interrupt an installed renderer while it loads sources.
+    // During initialization of a replacement, let that replacement finish.
+    if (this._remountRequest && (!localFallback || this._buildingMap)) {
       return;
     }
-    this._isRemounting = true;
+    const request = {};
+    this._remountRequest = request;
 
     try {
       if (this._model.currentMode === 'drawing') {
         this._model.currentMode = 'panning';
       }
-
-      // Tear down the old adapter (mirrors componentWillUnmount)
-      this._mapAdapter?.unregisterMap();
-      this._mapAdapter?.stopLocationIndicator();
-      this._mapAdapter?.destroy();
-      this._mapAdapter = undefined;
-      this._mapAdapterType = undefined;
-      setMapFeatures(this._model, undefined);
-      // The new adapter reports its own failures; drop the old adapter's.
-      clearLayerErrors(this._model);
-
-      // Reset the loading state that the new adapter will report again
-      this.setState((old) => ({
-        ...old,
-        loading: true,
-        loadingLayer: false,
-        initialLayersReady: false,
-        loadingErrors: [],
-        clientPointers: {},
-        comparison: null,
-      }));
 
       // Mount again from the saved options
       const options = this._model.getOptions();
@@ -1154,15 +1319,20 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
         options.zoom ?? 1,
         options.projection ?? DEFAULT_PROJECTION,
         type,
+        localFallback,
       );
 
+      if (this._remountRequest !== request) return;
       this._syncComparison();
 
       if (window.jupytergisMaps !== undefined) {
         this._getMapAdapter()?.registerMap(this._documentPath);
       }
     } finally {
-      this._isRemounting = false;
+      if (this._remountRequest === request) {
+        this._remountRequest = undefined;
+        if (this.divRef.current) this._onSharedOptionsChanged();
+      }
     }
   }
 
@@ -1267,7 +1437,9 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     const current = this.state.comparison;
     // A compared layer may have been deleted since the comparison was stored.
     const isStoredComparisonUsable =
-      stored && stored.layers.every((id) => this._model.getLayer(id));
+      this._mapAdapter.supportedFeatures.layerComparison &&
+      stored &&
+      stored.layers.every((id) => this._model.getLayer(id));
 
     const comparison: IMapLayerComparison | null = isStoredComparisonUsable
       ? { layers: stored.layers, position: current?.position ?? 0.5 }
@@ -1693,6 +1865,7 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
 
     if (isSourceType) {
       void this._mapAdapter?.updateSource(layerId, jgisLayer);
+      return;
     }
     if (!jgisLayer) {
       this._log('error', 'Failed to update layer -- layer not found');
@@ -2022,8 +2195,15 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
   private storyViewerPanelRef = React.createRef<IStoryViewerPanelHandle>();
   private storyScrollContainerRef = React.createRef<HTMLDivElement>();
   private _mapAdapter: IMapAdapter | undefined;
+  private _mapMount?: { target: HTMLDivElement; controls?: HTMLDivElement };
+  private _buildingMap?: {
+    target: HTMLDivElement;
+    controls?: HTMLDivElement;
+    adapter?: IMapAdapter;
+  };
+  private _mapMountNumber = 0;
   private _mapAdapterType: IMapAdapterType | undefined;
-  private _isRemounting = false;
+  private _remountRequest?: object;
   private _followedClientId: number | null = null;
   private _followedViewport: { x: number; y: number; zoom: number } | null =
     null;

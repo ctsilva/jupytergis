@@ -19,7 +19,8 @@ import {
   DEFAULT_MAP_ADAPTER,
   ICursorDisplay,
 } from '@/src/mainview/mapAdapter';
-import { MAP_ADAPTER_FEATURES } from '@/src/mainview/mapAdapterFeatures';
+import { OPENLAYERS_FEATURES } from '@/src/mainview/mapAdapterFeatures';
+import { mapAdapterRegistry } from '@/src/mainview/mapAdapterRegistry';
 import { wrapToInterval } from '@/src/mainview/utils/wrapToInterval';
 import { Button } from '@/src/shared/components/Button';
 import { Progress } from '@/src/shared/components/Progress';
@@ -94,9 +95,10 @@ const StatusBar: React.FC<IStatusBarProps> = ({
   const features = useMapFeatures(jgisModel);
   const activeFeatures =
     features ??
-    MAP_ADAPTER_FEATURES[
-      jgisModel.getOptions().mapAdapter ?? DEFAULT_MAP_ADAPTER
-    ];
+    mapAdapterRegistry.get(
+      jgisModel.getOptions().mapAdapter ?? DEFAULT_MAP_ADAPTER,
+    )?.features ??
+    OPENLAYERS_FEATURES;
   const rendererName = activeFeatures.name;
   const canChangeProjection = activeFeatures.customProjections;
 
@@ -110,12 +112,12 @@ const StatusBar: React.FC<IStatusBarProps> = ({
           />
         </div>
       )}
-      {!loading && tileProgress.total > 0 && (
+      {!loading && tileProgress.loaded < tileProgress.total && (
         <div className="jgis-status-bar-progress">
           <Progress
             value={tileProgress.loaded}
             max={tileProgress.total}
-            title={`OpenEO tiles: ${tileProgress.loaded}/${tileProgress.total}`}
+            title={`Map tiles: ${tileProgress.loaded}/${tileProgress.total}`}
             className="w-full"
           />
         </div>
@@ -159,6 +161,7 @@ const StatusBar: React.FC<IStatusBarProps> = ({
         {canChangeProjection ? (
           <ProjectionCombobox
             code={projectionCode}
+            supportedCodes={activeFeatures.projectionCodes}
             onProjectionChange={handleProjectionChange}
           />
         ) : (
