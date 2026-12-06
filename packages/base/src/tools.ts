@@ -532,12 +532,12 @@ interface IVectorEntry {
   sld: string | undefined;
 }
 
-interface ITileEntry {
+export interface IGeoPackageRasterTable {
   gpr: GeoPackageTileRetriever;
-  tileDao: object;
+  tileDao: GeoPackageTileRetriever['tileDao'];
 }
 
-type GpkgTable = Record<string, IVectorEntry | ITileEntry>;
+type GpkgTable = Record<string, IVectorEntry | IGeoPackageRasterTable>;
 
 const geoPackageCache = new Map<string, Promise<GpkgTable>>();
 
@@ -610,48 +610,42 @@ function loadGeoPackageVectorFile(
 async function loadGeoPackageRasterFile(
   filepath: string,
   cacheFilename: string,
-  model?: IJupyterGISModel,
-  file_content?: string,
+  model: IJupyterGISModel,
+  file?: Contents.IModel,
 ): Promise<GpkgTable> {
   if (geoPackageCache.has(cacheFilename)) {
     return geoPackageCache.get(cacheFilename)!;
   }
 
   const loader = (async (): Promise<GpkgTable> => {
-    try {
-      let bytes: Uint8Array;
-      if (filepath.startsWith('http://') || filepath.startsWith('https://')) {
-        bytes = await loadGkpgFromUrl(filepath, model!);
-      } else {
-        const arrayBuffer = await stringToArrayBuffer(file_content as string);
-        bytes = new Uint8Array(arrayBuffer);
-      }
-
-      const geoPackage = await GeoPackageAPI.open(bytes);
-      const tileTables = geoPackage.getTileTables();
-      const tableMap: GpkgTable = {};
-
-      tileTables.forEach((tableName) => {
-        const tileDao = geoPackage.getTileDao(tableName);
-
-        const tileWidth = tileDao.tileMatrices[0].tile_width;
-        const tileHeight = tileDao.tileMatrices[0].tile_height;
-
-        tableMap[tableName] = {
-          gpr: new GeoPackageTileRetriever(tileDao, tileWidth, tileHeight),
+    const bytes = file
+      ? new Uint8Array(await fileToArrayBuffer(file))
+      : await loadGkpgFromUrl(filepath, model);
+    const geoPackage = await GeoPackageAPI.open(bytes);
+    const tableMap: GpkgTable = Object.create(null);
+    for (const tableName of geoPackage.getTileTables()) {
+      const tileDao = geoPackage.getTileDao(tableName);
+      const matrix = tileDao.tileMatrices[0];
+      if (!matrix) continue;
+      tableMap[tableName] = {
+        gpr: new GeoPackageTileRetriever(
           tileDao,
-        };
-      });
-
-      return tableMap;
-    } catch (error: any) {
-      void showErrorMessage(
-        `Failed to load GeoPackage file: ${cacheFilename}`,
-        error,
-      );
-      throw error;
+          matrix.tile_width,
+          matrix.tile_height,
+        ),
+        tileDao,
+      };
     }
-  })();
+    return tableMap;
+  })().catch((error: unknown) => {
+    if (geoPackageCache.get(cacheFilename) === loader)
+      geoPackageCache.delete(cacheFilename);
+    void showErrorMessage(
+      `Failed to load GeoPackage file: ${filepath}`,
+      error instanceof Error ? error : String(error),
+    );
+    throw error;
+  });
 
   geoPackageCache.set(cacheFilename, loader);
   return loader;
@@ -676,20 +670,9 @@ export async function getGeoPackageTableNames(
   type: 'GeoPackageVectorSource' | 'GeoPackageRasterSource',
   model: IJupyterGISModel,
 ) {
-  const cacheKey =
-    filepath + (type === 'GeoPackageRasterSource' ? 'Raster' : 'Vector');
-
   try {
-    if (!geoPackageCache.has(cacheKey)) {
-      await loadFile({ filepath, type, model });
-    }
-
-    const tableMap = await geoPackageCache.get(cacheKey);
-    if (!tableMap) {
-      return [];
-    }
-
-    return Object.keys(tableMap);
+    const tableMap = await loadFile({ filepath, type, model });
+    return tableMap ? Object.keys(tableMap) : [];
   } catch {
     return [];
   }
@@ -946,9 +929,9 @@ export const loadFile = async (fileInfo: {
       case 'GeoPackageRasterSource': {
         return loadGeoPackageRasterFile(
           filepath,
-          filepath + 'Raster',
-          undefined,
-          file.content,
+          absolutePath + 'Raster',
+          model,
+          file,
         );
       }
 

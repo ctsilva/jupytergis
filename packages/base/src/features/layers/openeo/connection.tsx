@@ -508,12 +508,9 @@ export function openEOTileUrl(
   y: number,
 ): string {
   return url
-    .replace('%7Bz%7D', String(z))
-    .replace('{z}', String(z))
-    .replace('%7By%7D', String(y))
-    .replace('{y}', String(y))
-    .replace('%7Bx%7D', String(x))
-    .replace('{x}', String(x));
+    .replace(/%7bz%7d|\{z\}/gi, String(z))
+    .replace(/%7by%7d|\{y\}/gi, String(y))
+    .replace(/%7bx%7d|\{x\}/gi, String(x));
 }
 
 function reportOpenEOTileError(message: string): void {
@@ -529,19 +526,48 @@ export async function loadOpenEOTile(
   url: string,
   retries = TILE_MAX_RETRY,
 ): Promise<Float32Array | ImageBitmap> {
-  retries -= 1;
+  const tile = await loadOpenEORasterTile(url, undefined, retries);
+  return tile instanceof ImageBitmap ? tile : tile.values;
+}
+
+interface IOpenEODataTile {
+  values: Float32Array;
+  width: number;
+  height: number;
+  bandCount: number;
+  noData?: number;
+}
+
+/** Fetches an OpenEO tile with its native dimensions and, for TIFF, its bands. */
+export async function loadOpenEORasterTile(
+  url: string,
+  signal?: AbortSignal,
+  retries = TILE_MAX_RETRY,
+): Promise<IOpenEODataTile | ImageBitmap> {
   const retry = async () => {
-    await new Promise((resolve) => setTimeout(resolve, TILE_RETRY_RATE));
-    return loadOpenEOTile(url, retries);
+    await new Promise<void>((resolve, reject) => {
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timeout);
+        reject(signal?.reason);
+      };
+      const timeout = setTimeout(() => {
+        signal?.removeEventListener('abort', abort);
+        resolve();
+      }, TILE_RETRY_RATE);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    return loadOpenEORasterTile(url, signal, retries - 1);
   };
 
   let res: Response;
   try {
-    res = await fetch(url, { method: 'GET' });
+    res = await fetch(url, { method: 'GET', signal });
   } catch (err: any) {
+    signal?.throwIfAborted();
     const errorMessage: string = err?.message ?? String(err);
 
-    if (errorMessage.toLowerCase().includes('rate limit')) {
+    if (retries > 1 && errorMessage.toLowerCase().includes('rate limit')) {
       return retry();
     }
 
@@ -558,7 +584,8 @@ export async function loadOpenEOTile(
       const text = await res.text();
       try {
         const parsed = JSON.parse(text);
-        detail = parsed?.message ?? parsed?.detail ?? parsed?.error ?? text;
+        const message = parsed?.message ?? parsed?.detail ?? parsed?.error;
+        detail = typeof message === 'string' ? message : text;
       } catch {
         detail = text;
       }
@@ -566,7 +593,11 @@ export async function loadOpenEOTile(
       /* response body unreadable */
     }
 
-    if (detail.toLowerCase().includes('rate limit')) {
+    signal?.throwIfAborted();
+    if (
+      retries > 1 &&
+      (res.status === 429 || detail.toLowerCase().includes('rate limit'))
+    ) {
       return retry();
     }
 
@@ -576,14 +607,27 @@ export async function loadOpenEOTile(
     throw new Error(`HTTP ${res.status}`);
   }
 
-  if (res.headers.get('Content-Type')?.includes('tiff')) {
+  if (res.headers.get('Content-Type')?.toLowerCase().includes('tiff')) {
     const tiff = await fromArrayBuffer(await res.arrayBuffer());
     const image = await tiff.getImage();
-    const raster = await image.readRasters({ interleave: true });
-    return new Float32Array(raster as TypedArray);
+    const raster = await image.readRasters({ interleave: true, signal });
+    signal?.throwIfAborted();
+    return {
+      values:
+        raster instanceof Float32Array
+          ? raster
+          : new Float32Array(raster as TypedArray),
+      width: image.getWidth(),
+      height: image.getHeight(),
+      bandCount: image.getSamplesPerPixel(),
+      noData: image.getGDALNoData() ?? undefined,
+    };
   }
 
-  return createImageBitmap(await res.blob());
+  const image = await createImageBitmap(await res.blob());
+  if (signal?.aborted) image.close();
+  signal?.throwIfAborted();
+  return image;
 }
 
 export interface IOpenEOTileServiceOptions {

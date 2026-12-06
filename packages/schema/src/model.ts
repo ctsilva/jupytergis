@@ -499,6 +499,7 @@ export class JupyterGISModel implements IJupyterGISModel {
     }
 
     this.sharedModel.transact(() => {
+      this.sharedModel.featureStores = {};
       this.sharedModel.sources = jsonData.sources ?? {};
       this.sharedModel.layers = jsonData.layers ?? {};
       this.sharedModel.layerTree = jsonData.layerTree ?? [];
@@ -514,7 +515,6 @@ export class JupyterGISModel implements IJupyterGISModel {
       };
       this.sharedModel.annotations = jsonData.annotations ?? {};
       this.sharedModel.presets = jsonData.presets ?? {};
-      this.sharedModel.featureStores = {};
       this.sharedModel.metadata = jsonData.metadata ?? {};
     });
     this.dirty = true;

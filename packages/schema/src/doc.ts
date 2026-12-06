@@ -1006,7 +1006,7 @@ export class JupyterGISDoc
         : ((featuresMap as Record<string, IFeatureStoreFeature>) ?? {});
 
     return {
-      meta: storeMap.get('meta'),
+      meta: defaultFeatureStoreMeta(storeMap.get('meta')),
       features: JSONExt.deepCopy(features as any),
     };
   }

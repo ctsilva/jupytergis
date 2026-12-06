@@ -21,6 +21,8 @@ export interface IMapAdapterFeatures {
   readonly layerComparison: boolean;
   readonly heatmapSymbology: boolean;
   readonly clusterSymbology: boolean;
+  readonly identifyDeckGeoJson?: boolean;
+  readonly identifyOpenEO?: boolean;
   readonly zoomRangeSymbology: boolean;
   readonly customProjections: boolean;
   readonly projectionCodes?: readonly string[];
@@ -265,7 +267,7 @@ type SymbologyKey =
 
 const SYMBOLOGY_LABELS: Record<SymbologyKey, string> = {
   heatmapSymbology: 'Heatmap (KDE)',
-  clusterSymbology: 'Point Clustring',
+  clusterSymbology: 'Point Clustering',
   zoomRangeSymbology: 'Zoom range conditions',
 };
 

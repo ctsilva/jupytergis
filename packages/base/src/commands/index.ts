@@ -778,10 +778,24 @@ export function addCommands(
     ...icons.get(CommandIDs.undo),
   });
 
+  const canIdentifyLayer = (layer: IJGISLayer, model?: IJupyterGISModel) => {
+    if (layer.type === 'GeoJsonLayer')
+      return Boolean(getMapFeatures(model)?.identifyDeckGeoJson);
+    if (layer.type === 'OpenEOTileLayer')
+      return Boolean(getMapFeatures(model)?.identifyOpenEO);
+    return [
+      'VectorLayer',
+      'ShapefileLayer',
+      'GeoTiffLayer',
+      'GeoZarrLayer',
+      'VectorTileLayer',
+    ].includes(layer.type);
+  };
+
   commands.addCommand(CommandIDs.identify, {
     label: trans.__('Identify'),
     caption:
-      'Toggle identify mode for the selected vector-compatible layer in the specified JupyterGIS document.',
+      'Toggle identify mode for the selected layer in the specified JupyterGIS document.',
     describedBy: {
       args: {
         type: 'object',
@@ -807,15 +821,10 @@ export function addCommands(
         return false;
       }
 
-      const canIdentify = [
-        'VectorLayer',
-        'ShapefileLayer',
-        'GeoTiffLayer',
-        'GeoZarrLayer',
-        'VectorTileLayer',
-      ].includes(selectedLayer.type);
-
-      if (current.model.currentMode === 'identifying' && !canIdentify) {
+      if (
+        current.model.currentMode === 'identifying' &&
+        !canIdentifyLayer(selectedLayer, current.model)
+      ) {
         current.model.currentMode = 'panning';
         current.node.classList.remove(POINT_SELECTION_TOOL_CLASS);
         return false;
@@ -831,13 +840,7 @@ export function addCommands(
       if (!selectedLayer) {
         return false;
       }
-      return [
-        'VectorLayer',
-        'ShapefileLayer',
-        'GeoTiffLayer',
-        'GeoZarrLayer',
-        'VectorTileLayer',
-      ].includes(selectedLayer.type);
+      return canIdentifyLayer(selectedLayer, tracker.currentWidget?.model);
     },
 
     execute: (args) => {

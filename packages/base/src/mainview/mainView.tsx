@@ -535,6 +535,11 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
           }));
         },
         onContextMenu: (event, lastPointerCoordinate) => {
+          if (this._model.isSpectaMode()) return;
+          if (!this._contextMenuAttached) {
+            this.addContextMenu();
+            this._contextMenuAttached = true;
+          }
           if (lastPointerCoordinate) {
             this._clickCoords = lastPointerCoordinate;
           }
@@ -1267,11 +1272,6 @@ export class MainView extends React.Component<IMainViewProps, IStates> {
     ) {
       void this._remountMap(requestedType);
       return;
-    }
-
-    if (!this._contextMenuAttached && !this._model.isSpectaMode()) {
-      this.addContextMenu();
-      this._contextMenuAttached = true;
     }
 
     if (!this._isPositionInitialized) {

@@ -80,7 +80,25 @@ class YJGIS(YBaseDoc):
             self._ylayers.update(valueDict.get("layers", {}))
 
             self._ysources.clear()
-            self._ysources.update(valueDict.get("sources", {}))
+            sources = valueDict.get("sources", {})
+            self._ysources.update(sources)
+            for source in sources.values():
+                if (
+                    not isinstance(source, dict)
+                    or source.get("type") != "FeatureStoreSource"
+                ):
+                    continue
+                params = source.get("parameters")
+                store_id = params.get("storeId") if isinstance(params, dict) else None
+                if (
+                    isinstance(store_id, str)
+                    and store_id
+                    and store_id not in self._yfeatureStores
+                ):
+                    # The overlay lives in the shared document and is excluded from .jGIS files.
+                    self._yfeatureStores[store_id] = Map(
+                        {"meta": {}, "features": Map()}
+                    )
 
             self._ystories.clear()
             self._ystories.update(valueDict.get("stories", {}))
