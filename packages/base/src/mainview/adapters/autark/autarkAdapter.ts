@@ -66,7 +66,7 @@ import {
   markerColor,
   type AutarkPointMarker,
 } from './markerSource';
-import { autarkOpenEOSource } from './openEO';
+import { autarkOpenEOSource, openEOGpuColorStyle } from './openEO';
 import { polygonCollection } from './polygonSource';
 import { autarkDatasetSource, autarkRasterColorStyle } from './rasterDataset';
 import {
@@ -1647,9 +1647,12 @@ export class AutarkAdapter implements IMapAdapter {
       } else {
         const isDataset =
           source.type === 'GeoTiffSource' || source.type === 'GeoZarrSource';
-        const colorStyle = isDataset
+        let colorStyle = isDataset
           ? autarkRasterColorStyle(layer, source)
           : undefined;
+        if (source.type === 'OpenEOTileSource') {
+          colorStyle = openEOGpuColorStyle(layer, source);
+        }
         const tileSource = isDataset
           ? await autarkDatasetSource(source, attempt.controller.signal)
           : await this.rasterSource(sourceId, source, layer);

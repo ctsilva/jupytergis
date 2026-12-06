@@ -1,4 +1,8 @@
-import type { IGrammarSymbologyState } from '@jupytergis/schema';
+import type {
+  IGrammarSymbologyState,
+  IJGISLayer,
+  IJGISSource,
+} from '@jupytergis/schema';
 
 import {
   loadOpenEORasterTile,
@@ -6,12 +10,48 @@ import {
 } from '@/src/features/layers/openeo/connection';
 
 import { compileCogColorFunction } from '../maplibre/cogColorFunction';
+import { autarkRasterColorStyle } from './rasterDataset';
 import type { CustomRasterSource } from './rasterSource';
 
 export function hasOpenEOCoordinates(url: string): boolean {
   return ['z', 'x', 'y'].every((axis) =>
     new RegExp(`%7b${axis}%7d|\\{${axis}\\}`, 'i').test(url),
   );
+}
+
+/** Use the GPU for a single explicit band ramp and the grammar compiler for other styles. */
+export function openEOGpuColorStyle(layer: IJGISLayer, source: IJGISSource) {
+  try {
+    const style = autarkRasterColorStyle(layer, source);
+    const stops = style?.colorMap.stops;
+    if (
+      !style ||
+      !stops ||
+      stops.length < 2 ||
+      stops.some(
+        ({ value }, index) =>
+          !Number.isFinite(Math.fround(value)) ||
+          (index > 0 &&
+            Math.fround(value) <= Math.fround(stops[index - 1].value)),
+      )
+    ) {
+      return;
+    }
+    return {
+      ...style,
+      colorMap: { ...style.colorMap, fallback: '#00000000' as const },
+    };
+  } catch {
+    return;
+  }
+}
+
+type OpenEOTile = Awaited<ReturnType<typeof loadOpenEORasterTile>>;
+
+function unpack(tile: OpenEOTile) {
+  return tile instanceof ImageBitmap
+    ? { values: imageBands(tile), bandCount: 4, noData: undefined }
+    : tile;
 }
 
 export function autarkOpenEOSource(
@@ -23,21 +63,34 @@ export function autarkOpenEOSource(
     throw new Error('The OpenEO service must return an XYZ tile URL.');
   }
   const color = state && compileCogColorFunction(state, { normalize: false });
+  const read = (z: number, x: number, y: number, signal: AbortSignal) =>
+    loadOpenEORasterTile(openEOTileUrl(url, z, x, y), signal);
   return {
     attribution: name?.trim() || 'OpenEO',
+    async loadRawTile(z, x, y, signal) {
+      const tile = await read(z, x, y, signal);
+      try {
+        const { width, height } = tile;
+        const { values, bandCount, noData } = unpack(tile);
+        const bands = Array.from({ length: bandCount }, (_, band) => {
+          const samples = new Float32Array(width * height);
+          for (let i = 0; i < samples.length; i++) {
+            samples[i] = values[i * bandCount + band];
+          }
+          return samples;
+        });
+        return { width, height, bands, crs: 'EPSG:3857', noData };
+      } finally {
+        if (tile instanceof ImageBitmap) tile.close();
+      }
+    },
     async loadTile(z, x, y, signal) {
-      const tile = await loadOpenEORasterTile(
-        openEOTileUrl(url, z, x, y),
-        signal,
-      );
+      const tile = await read(z, x, y, signal);
       const { width, height } = tile;
       const sourceImage = tile instanceof ImageBitmap ? tile : undefined;
       let image: ImageBitmap | undefined;
       try {
-        const [values, bandCount, noData] =
-          tile instanceof ImageBitmap
-            ? ([imageBands(tile), 4, undefined] as const)
-            : ([tile.values, tile.bandCount, tile.noData] as const);
+        const { values, bandCount, noData } = unpack(tile);
         const bands = Array.from(
           { length: bandCount },
           () => new Float32Array(width * height),

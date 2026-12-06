@@ -34,6 +34,14 @@ interface IWmsTileOptions extends ITileRequestOptions {
   resolveUrl?: (urlTemplate: string) => Promise<string>;
 }
 
+export interface AutarkRawTileSamples {
+  width: number;
+  height: number;
+  bands: readonly Float32Array[];
+  crs: string;
+  noData?: number;
+}
+
 export type CustomRasterSource = IRasterTileCommon & {
   tileSize?: number;
   sampling?: 'nearest' | 'linear';
@@ -46,16 +54,16 @@ export type CustomRasterSource = IRasterTileCommon & {
     | ImageBitmap
     | {
         image: ImageBitmap;
-        raw?: {
-          width: number;
-          height: number;
-          bands: readonly Float32Array[];
-          crs: string;
-          noData?: number;
-        };
+        raw?: AutarkRawTileSamples;
       }
     | null
   >;
+  loadRawTile?(
+    z: number,
+    x: number,
+    y: number,
+    signal: AbortSignal,
+  ): Promise<AutarkRawTileSamples | null>;
 };
 
 export type AutarkRasterSource =
